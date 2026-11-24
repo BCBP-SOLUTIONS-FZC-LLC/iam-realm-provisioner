@@ -89,6 +89,14 @@ spec:
                   name: {{ $secretName }}
                   key: {{ . }}
             {{- end }}
+            {{- range .Values.envFromSecretOptional }}
+            - name: {{ . }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: {{ . }}
+                  optional: true
+            {{- end }}
           startupProbe:
             {{- toYaml .Values.startupProbe | nindent 12 }}
           livenessProbe:

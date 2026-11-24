@@ -43,6 +43,12 @@ type TenantRealmRepository interface {
 	// RP-C3 billing-lapse sweep (never operator suspensions, §8.8) whose
 	// disabled_at is older than retentionDays, limited to limit rows.
 	ListSuspendedPastRetention(ctx context.Context, retentionDays, limit int) ([]*domain.TenantRealm, error)
+	// ListLiveDedicatedRealms returns dedicated realms that exist in
+	// Keycloak (status active, disabled or suspended; not provisioning,
+	// exported or deleted), ordered by tenant_id, starting after
+	// afterTenantID (uuid.Nil = from the start), limited to limit rows —
+	// the realm-converge job's keyset-paged sweep. BYPASSRLS pool only.
+	ListLiveDedicatedRealms(ctx context.Context, afterTenantID uuid.UUID, limit int) ([]*domain.TenantRealm, error)
 	// IsTombstoned reports whether tenantID's tenant_realms row exists but
 	// is soft-deleted (deleted_at set — trial-hard-delete, orphaned-signup-
 	// reap, offboarding). FindByTenantID hides such a row, so this is how a

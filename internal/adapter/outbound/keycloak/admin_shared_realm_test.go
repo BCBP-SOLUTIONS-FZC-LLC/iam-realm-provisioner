@@ -130,7 +130,8 @@ type fakeRealm struct {
 	updated       []gocloak.Client
 	mapperCreates map[string]int // "<internal client id>/<mapper name>" -> count
 	mapperUpdates int
-	scopeMoves    []string // "<internal client id>/<scope name>" moved from default to optional
+	scopeMoves    []string
+	auth          *fakeAuthFlows // "<internal client id>/<scope name>" moved from default to optional
 }
 
 // defaultScopes is a client's default scopes as Keycloak would list them:
@@ -151,7 +152,7 @@ func (f *fakeRealm) defaultScopes(id string) []gocloak.ClientScope {
 }
 
 func newFakeRealm(exists bool, clients ...gocloak.Client) *fakeRealm {
-	f := &fakeRealm{exists: exists, clients: map[string]*gocloak.Client{}, mapperCreates: map[string]int{},
+	f := &fakeRealm{exists: exists, clients: map[string]*gocloak.Client{}, mapperCreates: map[string]int{}, auth: newFakeAuthFlows(),
 		profile: map[string]any{"attributes": []any{
 			map[string]any{"name": "username"},
 			map[string]any{"name": "tenant_id", "permissions": map[string]any{"view": []any{"admin", "user"}, "edit": []any{"admin", "user"}}},
@@ -164,6 +165,7 @@ func newFakeRealm(exists bool, clients ...gocloak.Client) *fakeRealm {
 
 func (f *fakeRealm) register(t *testing.T, mux *http.ServeMux, realm string) {
 	t.Helper()
+	f.auth.register(mux, realm)
 	mux.HandleFunc("GET "+realmPath(realm), func(w http.ResponseWriter, _ *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -355,7 +357,10 @@ func TestCreateRealmFromTemplate_WebClientFromConfigAndTokenSettings(t *testing.
 		"accessTokenLifespan": 300.0, "ssoSessionIdleTimeout": 43200.0, "ssoSessionMaxLifespan": 86400.0,
 		"clientSessionIdleTimeout": 28800.0, "clientSessionMaxLifespan": 43200.0,
 		"revokeRefreshToken": true, "refreshTokenMaxReuse": 0.0,
-	}, f.tokenSettings)
+		"resetPasswordAllowed": true, "registrationAllowed": false, "loginWithEmailAllowed": true,
+		"duplicateEmailsAllowed": false, "editUsernameAllowed": false, "bruteForceProtected": true,
+		"browserFlow": "tender-browser",
+	}, f.tokenSettings, "template settings, login flags and the MFA flow binding; no SMTP or theme when unset")
 	assertAdminOnlyTenantID(t, f.profile)
 	assert.Empty(t, f.mapperCreates, "a dedicated realm's tenant is its iss — no tenant_id mapper")
 	assertCreatedWithPublicClientClaims(t, f)
@@ -389,7 +394,7 @@ func TestApplyRealmTokenSettings_TemplateWithoutSettingsIsNoop(t *testing.T) {
 	require.NoError(t, os.WriteFile(p, []byte(`{"sslRequired":"external"}`), 0o600))
 	t.Setenv("REALM_TEMPLATE_PATH", p)
 	a := newFakeAdmin(t, nil, nil) // any realm PUT would 404
-	require.NoError(t, a.applyRealmTokenSettings(context.Background(), "tok", "acme"))
+	require.NoError(t, a.applyRealmSettings(context.Background(), "tok", "acme", ""))
 }
 
 func TestApplyRealmTokenSettings_PutError(t *testing.T) {
@@ -398,7 +403,7 @@ func TestApplyRealmTokenSettings_PutError(t *testing.T) {
 			writeJSON(w, http.StatusForbidden, `{}`)
 		})
 	})
-	err := a.applyRealmTokenSettings(context.Background(), "tok", "acme")
+	err := a.applyRealmSettings(context.Background(), "tok", "acme", "")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "update realm")
 }
@@ -622,6 +627,14 @@ func TestEnsureSharedRealm_EveryStepFailureSurfaces(t *testing.T) {
 		{"user profile: get", http.MethodGet, "/admin/realms/trial/users/profile", 1, ""},
 		{"user profile: put", http.MethodPut, "/admin/realms/trial/users/profile", 1, ""},
 		{"requires-mfa role", http.MethodPost, "/admin/realms/trial/roles", 1, ""},
+		{"mfa flow: list flows", http.MethodGet, "/admin/realms/trial/authentication/flows", 1, "mfa_flow"},
+		{"mfa flow: copy browser", http.MethodPost, "/admin/realms/trial/authentication/flows/browser/copy", 1, "mfa_flow"},
+		{"mfa flow: executions", http.MethodGet, "/admin/realms/trial/authentication/flows/tender-browser/executions", 1, "mfa_flow"},
+		{"mfa flow: add execution", http.MethodPost, "/admin/realms/trial/authentication/flows/*/executions/execution", 1, "mfa_flow"},
+		{"mfa flow: add subflow", http.MethodPost, "/admin/realms/trial/authentication/flows/*/executions/flow", 1, "mfa_flow"},
+		{"mfa flow: set requirement", http.MethodPut, "/admin/realms/trial/authentication/flows/tender-browser/executions", 1, "mfa_flow"},
+		{"mfa flow: condition config", http.MethodPost, "/admin/realms/trial/authentication/executions/*/config", 1, "mfa_flow"},
+		{"realm settings", http.MethodPut, "/admin/realms/trial", 1, "realm_settings"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fi := &faultInjector{method: tc.method, pattern: tc.pattern, nth: tc.nth, status: http.StatusBadRequest}

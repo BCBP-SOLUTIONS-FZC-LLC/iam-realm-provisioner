@@ -257,3 +257,35 @@ func (r *TenantRealmRepository) ListSuspendedPastRetention(ctx context.Context, 
 	}
 	return out, nil
 }
+
+// ListLiveDedicatedRealms returns dedicated realms that exist in Keycloak,
+// keyset-paged by tenant_id (realm-converge job). Runs against the
+// BYPASSRLS pool since the sweep is cross-tenant.
+func (r *TenantRealmRepository) ListLiveDedicatedRealms(ctx context.Context, afterTenantID uuid.UUID, limit int) ([]*domain.TenantRealm, error) {
+	var out []*domain.TenantRealm
+	err := withPool(ctx, r.pool, func(tx pgcommon.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT `+tenantRealmColumns+` FROM tenant_realms
+			WHERE strategy = 'dedicated' AND deleted_at IS NULL
+			  AND status IN ('active', 'disabled', 'suspended')
+			  AND tenant_id > $1
+			ORDER BY tenant_id ASC
+			LIMIT $2`, afterTenantID, limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			t, err := scanTenantRealm(rows)
+			if err != nil {
+				return err
+			}
+			out = append(out, t)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}

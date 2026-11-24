@@ -275,13 +275,36 @@ func (a *Admin) EnsureSharedRealm(ctx context.Context, realmName string) (err er
 			}
 		}
 	}
-	return a.convergeSharedRealm(ctx, tok, realmName)
+	return a.convergeRealm(ctx, tok, realmName, true)
 }
 
-// convergeSharedRealm applies the template-owned settings to the existing
-// shared realm. Each step is idempotent and touches only the fields this
-// service owns.
-func (a *Admin) convergeSharedRealm(ctx context.Context, tok, realmName string) error {
+// ConvergeRealm brings an existing dedicated realm (tenant-<slug>) up to
+// what this service owns today (HLD G-5: "converge existing realms"): the
+// requires-mfa role, the user profile, the conditional-MFA browser flow,
+// token settings, login flags (password reset on), themes and SMTP,
+// tender-web's redirect URIs, and every public
+// client's mappers and scopes. Run by the realm-converge reconciler job,
+// so a dedicated realm created before a change (or before an
+// environment's web host or SMTP relay was set) catches up. Each step is
+// idempotent and touches only the fields this service owns.
+func (a *Admin) ConvergeRealm(ctx context.Context, realmName string) (err error) {
+	ctx, done := a.begin(ctx, "converge_realm")
+	defer func() { done(err) }()
+
+	if !a.cfg.Web.configured() {
+		return fmt.Errorf("converge_realm: web client config is not set")
+	}
+	tok, err := a.token(ctx)
+	if err != nil {
+		return wrapErr("converge_realm: token", err)
+	}
+	return a.convergeRealm(ctx, tok, realmName, false)
+}
+
+// convergeRealm applies the service-owned settings to an existing realm.
+// shared adds the tenant_id mapper, which only the shared realm needs:
+// it is the one realm holding several tenants (RP-INV-2).
+func (a *Admin) convergeRealm(ctx context.Context, tok, realmName string, shared bool) error {
 	if err := a.initRealm(ctx, tok, realmName); err != nil {
 		return err
 	}
@@ -304,8 +327,10 @@ func (a *Admin) convergeSharedRealm(ctx context.Context, tok, realmName string) 
 		if c.ClientID == nil || c.PublicClient == nil || !*c.PublicClient {
 			continue
 		}
-		if err := a.ensureClientMapper(ctx, tok, realmName, *c.ClientID, tenantIDMapper()); err != nil {
-			return wrapErr("converge_realm: tenant_id_mapper", err)
+		if shared {
+			if err := a.ensureClientMapper(ctx, tok, realmName, *c.ClientID, tenantIDMapper()); err != nil {
+				return wrapErr("converge_realm: tenant_id_mapper", err)
+			}
 		}
 		for _, m := range publicClientMappers(*c.ClientID) {
 			if err := a.ensureClientMapper(ctx, tok, realmName, *c.ClientID, m); err != nil {
@@ -461,31 +486,6 @@ type realmTokenSettings struct {
 	ClientSessionMaxLifespan *int  `json:"clientSessionMaxLifespan,omitempty"`
 	RevokeRefreshToken       *bool `json:"revokeRefreshToken,omitempty"`
 	RefreshTokenMaxReuse     *int  `json:"refreshTokenMaxReuse,omitempty"`
-}
-
-// applyRealmTokenSettings writes the template's token settings onto
-// realmName. A template that sets none of them (a test template) is a
-// no-op.
-func (a *Admin) applyRealmTokenSettings(ctx context.Context, tok, realmName string) error {
-	raw, err := readRealmTemplate()
-	if err != nil {
-		return fmt.Errorf("read realm template: %w", err)
-	}
-	var s realmTokenSettings
-	if err := json.Unmarshal(raw, &s); err != nil {
-		return fmt.Errorf("decode realm template: %w", err)
-	}
-	if s == (realmTokenSettings{}) {
-		return nil
-	}
-	resp, err := a.client.GetRequestWithBearerAuth(ctx, tok).SetBody(s).Put(a.cfg.BaseURL + "/admin/realms/" + realmName)
-	if err != nil {
-		return err
-	}
-	if resp.IsError() {
-		return fmt.Errorf("update realm: unexpected status %d: %s", resp.StatusCode(), resp.String())
-	}
-	return nil
 }
 
 // tenantIDProfileAttribute declares tenant_id in the user profile as

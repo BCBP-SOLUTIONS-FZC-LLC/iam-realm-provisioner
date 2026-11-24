@@ -156,18 +156,18 @@ POST /tenants/:id/convert {plan, billing_subscription_id, payment_method_id (acc
                                                                                     the realm must never be
                                                                                     torn down again
               502 conversion_failed
-    realmMayHaveMigratedUsers = true
-    reenroll -> webauthnReenroll++
-  Keycloak.ForceLogoutRealm(current.RealmName)   -- best-effort, logged WARN on failure, non-fatal (sessions expire naturally)
+    reenroll -> webauthnReenroll++   -- realmMayHaveMigratedUsers is set BEFORE each MigrateUser call (the user may sit only in realmName even on error)
   RunInTx:
     current.{Strategy:"dedicated", RealmName:realmName, KeycloakShard:shard, Status:"active", ConvertedAt:now()}
     tenant_realms.Update(current)
     outbox.Enqueue(TenantRealmReady{...})
     outbox.Enqueue(TenantConverted{..., users_migrated:len(sourceUsers), direct_signup:false})
-  -> 200 {tenant_id, realm, strategy:"dedicated", keycloak_shard, oidc_clients, users_migrated, webauthn_reenroll_required, shared_sessions_terminated:true}
+  idempotency.Complete(key, result)
+  go emailMigratedUsers(realmName, tenant_id, slug)   -- background (Drain waits), best-effort: UPDATE_PASSWORD execute-actions email, InvitationLifespan
+  -> 200 {tenant_id, realm, strategy:"dedicated", keycloak_shard, oidc_clients, users_migrated, webauthn_reenroll_required, shared_sessions_terminated}
 ```
 
-`MigrateUser` (in `internal/adapter/outbound/keycloak/`, not itself part of this service-layer flow but the mechanism the loop above calls per user) recreates the user in the target realm preserving the Keycloak `sub` (via the `partialImport` admin endpoint — the standard create-user endpoint ignores a caller-specified ID), copies the TOTP credential, and flags `WEBAUTHN_REGISTER` when the source held a WebAuthn credential (WebAuthn credentials cannot migrate across realms — the browser-bound authenticator is tied to the origin/realm it enrolled against). Because Keycloak's user ID is a **global** primary key across every realm in the deployment, the source user is deleted from the source realm *before* being recreated with the same ID in the target realm — a same-ID user cannot exist in two realms simultaneously. That delete is `isNotFound`-tolerant (matching every sibling delete in the same file): `retryTransport` can transparently retry a lost-response DELETE that actually succeeded, and without that tolerance the retry's 404 would abort the migration after the source user was already gone and never created in the target.
+`MigrateUser` (in `internal/adapter/outbound/keycloak/`, not itself part of this service-layer flow but the mechanism the loop above calls per user) recreates the user in the target realm preserving the Keycloak `sub` (via the `partialImport` admin endpoint — the standard create-user endpoint ignores a caller-specified ID), signs the user out of the source realm right before deleting them there (G-3: only this user), carries `requires-mfa`, and copies **no** credential (HLD G-2): the Admin API never returns a secret (password hash, TOTP seed), and WebAuthn credentials are bound to the origin/realm they enrolled against. Instead the user gets `UPDATE_PASSWORD`, plus `CONFIGURE_TOTP` if they had an authenticator app and `webauthn-register` if they had a passkey, prior required actions kept. After the commit and `Complete`, `emailMigratedUsersAsync` sends every user of the tenant in the new realm an execute-actions email (`UPDATE_PASSWORD`, `/t/<slug>/` link) in the background — best-effort; RP-4 does the same on the way back. A user restored after a failed import (`port.ErrSourceUserRestored`) is emailed a set-password link. A resumed RP-3 calls `ConvergeRealm` on the existing realm before importing; `CreateRealmFromTemplate` itself leaves an existing realm untouched. `ListUsersByTenant` pages through every user. Because Keycloak's user ID is a **global** primary key across every realm in the deployment, the source user is deleted from the source realm *before* being recreated with the same ID in the target realm — a same-ID user cannot exist in two realms simultaneously. That delete is `isNotFound`-tolerant (matching every sibling delete in the same file): `retryTransport` can transparently retry a lost-response DELETE that actually succeeded, and without that tolerance the retry's 404 would abort the migration after the source user was already gone and never created in the target. If the import itself fails, `MigrateUser` reads the target back (a lost response counts as done) and otherwise restores the source user with the same id, so a failed conversion never loses a user and the retry finds them in the shared realm again.
 
 **§9.3 correctness fix — compensating teardown must never destroy an already-migrated user.** `bestEffortDeleteRealm` only ever runs while `realmMayHaveMigratedUsers` is still false — i.e. before `MigrateUser` has succeeded even once in this attempt, *and* before a resumed attempt's `CreateRealmFromTemplate` conflict has proven an earlier attempt already got that far. `MigrateUser` deletes each user from the source realm before creating them in the target, so once one user has been migrated, the target realm holds a user that exists nowhere else — deleting the realm at that point would be permanent, unrecoverable data loss, not a rollback. A retry with the same `Idempotency-Key` naturally resumes: the deterministic `realmName` collision is tolerated as proof of the earlier attempt, and a fresh `ListUsersByTenant` picks up only whatever remains in the shared realm.
 
@@ -197,6 +197,8 @@ POST /tenants/:id/revert-conversion
               ServiceAccountPrincipalID:principalID, ServiceAccountKeycloakClientID:"platform-automation-"+tenant_id}
     tenant_realms.Update(current)
     outbox.Enqueue(TrialReactivated{tenant_id, new_trial_ends_at})
+  idempotency.Complete(key, result)
+  go emailMigratedUsers(sharedRealm, tenant_id, slug)   -- background (Drain waits), best-effort
   -> 200 {tenant_id, realm:"trial", strategy:"shared"}
 ```
 

@@ -24,6 +24,7 @@ type mockKeycloakAdmin struct {
 	DeleteRealmFn                        func(ctx context.Context, realmName string) error
 	DeleteRealmIfExistsFn                func(ctx context.Context, realmName string) error
 	EnsureSharedRealmFn                  func(ctx context.Context, realmName string) error
+	ConvergeRealmFn                      func(ctx context.Context, realmName string) error
 	EnsurePlatformRealmFn                func(ctx context.Context, realmName string) error
 	CreateTrialUserFn                    func(ctx context.Context, req port.CreateUserRequest) (uuid.UUID, error)
 	CreateInvitedUserFn                  func(ctx context.Context, realmName string, req port.CreateUserRequest) (uuid.UUID, error)
@@ -36,7 +37,6 @@ type mockKeycloakAdmin struct {
 	HardDeleteUsersInRealmFn             func(ctx context.Context, realmName string, tenantID uuid.UUID) error
 	DeleteUserFn                         func(ctx context.Context, realmName string, keycloakUserID uuid.UUID) error
 	RevokeUserSessionsFn                 func(ctx context.Context, realmName string, keycloakUserID uuid.UUID) error
-	ForceLogoutRealmFn                   func(ctx context.Context, realmName string) error
 	AssignRequiresMFAFn                  func(ctx context.Context, realmName string, userID uuid.UUID) error
 	RevokeRequiresMFAFn                  func(ctx context.Context, realmName string, userID uuid.UUID) error
 	HasRequiresMFAFn                     func(ctx context.Context, realmName string, userID uuid.UUID) (bool, error)
@@ -75,6 +75,9 @@ func (m *mockKeycloakAdmin) DeleteRealmIfExists(ctx context.Context, realmName s
 }
 func (m *mockKeycloakAdmin) EnsureSharedRealm(ctx context.Context, realmName string) error {
 	return m.EnsureSharedRealmFn(ctx, realmName)
+}
+func (m *mockKeycloakAdmin) ConvergeRealm(ctx context.Context, realmName string) error {
+	return m.ConvergeRealmFn(ctx, realmName)
 }
 func (m *mockKeycloakAdmin) EnsurePlatformRealm(ctx context.Context, realmName string) error {
 	if m.EnsurePlatformRealmFn == nil {
@@ -117,9 +120,6 @@ func (m *mockKeycloakAdmin) DeleteUser(ctx context.Context, realmName string, ke
 }
 func (m *mockKeycloakAdmin) RevokeUserSessions(ctx context.Context, realmName string, keycloakUserID uuid.UUID) error {
 	return m.RevokeUserSessionsFn(ctx, realmName, keycloakUserID)
-}
-func (m *mockKeycloakAdmin) ForceLogoutRealm(ctx context.Context, realmName string) error {
-	return m.ForceLogoutRealmFn(ctx, realmName)
 }
 func (m *mockKeycloakAdmin) AssignRequiresMFA(ctx context.Context, realmName string, userID uuid.UUID) error {
 	return m.AssignRequiresMFAFn(ctx, realmName, userID)
@@ -217,6 +217,10 @@ func (m *mockTenantRealmRepository) ListExpiredTrials(ctx context.Context, limit
 	}
 	return out, nil
 }
+func (m *mockTenantRealmRepository) ListLiveDedicatedRealms(ctx context.Context, afterTenantID uuid.UUID, limit int) ([]*domain.TenantRealm, error) {
+	return nil, nil
+}
+
 func (m *mockTenantRealmRepository) ListSuspendedPastRetention(ctx context.Context, retentionDays, limit int) ([]*domain.TenantRealm, error) {
 	var out []*domain.TenantRealm
 	for _, r := range m.rows {

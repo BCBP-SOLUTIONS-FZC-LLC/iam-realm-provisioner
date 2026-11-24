@@ -330,8 +330,6 @@ func TestConvert_Happy(t *testing.T) {
 	d.keycloak.MigrateUserFn = func(ctx context.Context, sourceRealm, targetRealm string, uid uuid.UUID) (bool, error) {
 		return true, nil // WebAuthn re-enrollment required
 	}
-	forceLogoutCalled := false
-	d.keycloak.ForceLogoutRealmFn = func(ctx context.Context, realmName string) error { forceLogoutCalled = true; return nil }
 
 	headers := withHeader(sysHeaders(), "Idempotency-Key", "convert-1")
 	rec := doRequest(d.engine(), http.MethodPost, convertPath(tenantID), headers, `{"plan":"pro"}`)
@@ -347,30 +345,6 @@ func TestConvert_Happy(t *testing.T) {
 	decodeInto(t, rec, &body)
 	if body.Strategy != "dedicated" || body.UsersMigrated != 1 || body.WebauthnReenrollRequired != 1 || !body.SharedSessionsTerminated {
 		t.Fatalf("unexpected result: %+v", body)
-	}
-	if !forceLogoutCalled {
-		t.Fatal("expected ForceLogoutRealm to have been called")
-	}
-}
-
-func TestConvert_ForceLogoutFailureIsNonFatal(t *testing.T) {
-	d := newServiceDeps()
-	tenantID := uuid.New()
-	d.putRealm(sharedRealm(tenantID))
-	d.keycloak.CreateRealmFromTemplateFn = func(ctx context.Context, realmName, templateVersion string) error { return nil }
-	d.keycloak.RegisterOIDCClientsFn = func(ctx context.Context, realmName, tenantSlug string) ([]string, error) {
-		return nil, nil
-	}
-	d.keycloak.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) {
-		return nil, nil
-	}
-	d.keycloak.ForceLogoutRealmFn = func(ctx context.Context, realmName string) error {
-		return domain.NewError(domain.ErrKeycloakUnavailable, "force logout down")
-	}
-	headers := withHeader(sysHeaders(), "Idempotency-Key", "convert-2")
-	rec := doRequest(d.engine(), http.MethodPost, convertPath(tenantID), headers, `{"plan":"pro"}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 despite non-fatal ForceLogoutRealm failure, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -443,6 +417,7 @@ func TestConvert_MigrateUserFails_ConversionFailed(t *testing.T) {
 	d.keycloak.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) {
 		return []uuid.UUID{uuid.New()}, nil
 	}
+	d.keycloak.RevokeUserSessionsFn = func(ctx context.Context, realmName string, uid uuid.UUID) error { return nil }
 	d.keycloak.MigrateUserFn = func(ctx context.Context, sourceRealm, targetRealm string, uid uuid.UUID) (bool, error) {
 		return false, domain.NewError(domain.ErrKeycloakUnavailable, "down")
 	}
@@ -721,7 +696,7 @@ func TestConvert_CommercialSystem_Allowed(t *testing.T) {
 	d.keycloak.MigrateUserFn = func(ctx context.Context, sourceRealm, targetRealm string, uid uuid.UUID) (bool, error) {
 		return false, nil
 	}
-	d.keycloak.ForceLogoutRealmFn = func(ctx context.Context, realmName string) error { return nil }
+	d.keycloak.RevokeUserSessionsFn = func(ctx context.Context, realmName string, uid uuid.UUID) error { return nil }
 	headers := withHeader(commercialHeaders(), "Idempotency-Key", "cd19-rp3-1")
 	rec := doRequest(d.engine(), http.MethodPost, convertPath(tenantID), headers,
 		`{"plan":"pro","billing_subscription_id":"sub_123"}`)
@@ -788,7 +763,7 @@ func TestConvert_CommercialSystem_RecordsActor(t *testing.T) {
 	d.keycloak.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) {
 		return []uuid.UUID{}, nil // zero users — keeps the test simple
 	}
-	d.keycloak.ForceLogoutRealmFn = func(ctx context.Context, realmName string) error { return nil }
+	d.keycloak.RevokeUserSessionsFn = func(ctx context.Context, realmName string, uid uuid.UUID) error { return nil }
 	headers := withHeader(commercialHeaders(), "Idempotency-Key", "cd19-actor-rp3-1")
 	rec := doRequest(d.engine(), http.MethodPost, convertPath(tenantID), headers,
 		`{"plan":"pro","billing_subscription_id":"sub_actor"}`)

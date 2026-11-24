@@ -77,6 +77,9 @@ func (f *fakeJobsKeycloakAdmin) DeleteRealmIfExists(ctx context.Context, realmNa
 func (f *fakeJobsKeycloakAdmin) EnsureSharedRealm(ctx context.Context, realmName string) error {
 	panic("not implemented")
 }
+func (f *fakeJobsKeycloakAdmin) ConvergeRealm(ctx context.Context, realmName string) error {
+	panic("not implemented")
+}
 func (f *fakeJobsKeycloakAdmin) EnsurePlatformRealm(_ context.Context, _ string) error {
 	panic("not implemented")
 }
@@ -111,9 +114,6 @@ func (f *fakeJobsKeycloakAdmin) DeleteUser(ctx context.Context, realmName string
 	panic("not implemented")
 }
 func (f *fakeJobsKeycloakAdmin) RevokeUserSessions(ctx context.Context, realmName string, keycloakUserID uuid.UUID) error {
-	panic("not implemented")
-}
-func (f *fakeJobsKeycloakAdmin) ForceLogoutRealm(ctx context.Context, realmName string) error {
 	panic("not implemented")
 }
 func (f *fakeJobsKeycloakAdmin) AssignRequiresMFA(ctx context.Context, realmName string, userID uuid.UUID) error {

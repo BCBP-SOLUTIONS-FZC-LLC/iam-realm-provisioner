@@ -135,7 +135,7 @@ Not a numbered LLD headline item, but a common operational need given the outbox
 
 ## 8. Reconciler job health (RP-C1..RP-C4 + retention jobs)
 
-Six jobs run via `cmd/reconciler --job=<name>`, each as its own K8s CronJob:
+Nine jobs run via `cmd/reconciler --job=<name>`, each as its own K8s CronJob:
 
 | Job | LLD ref | Purpose | Health signal |
 |---|---|---|---|
@@ -146,8 +146,10 @@ Six jobs run via `cmd/reconciler --job=<name>`, each as its own K8s CronJob:
 | `realm-config-reconcile` | RP-C4 | Retries `pending`/`failed` realm-config rows | `iam_realm_provisioner_realm_config_pending_gauge` (see scenario 2 above) |
 | `outbox-prune` | — | Deletes published `outbox_events` older than `OUTBOX_RETENTION_DAYS` (default 8) | Check K8s CronJob history; a growing `outbox_events` table row count is the symptom of this job not running |
 | `processed-events-prune` | — | Deletes `processed_events` rows older than `PROCESSED_EVENTS_TTL_DAYS` (default 8) | Same as above, for `processed_events` |
+| `ledger-prune` | §15 | Deletes `provisioning_operations` past `PROVISIONING_OPERATIONS_TTL_DAYS` (30) and `rls_violation_log` past `RLS_VIOLATION_LOG_TTL_DAYS` (90) | K8s CronJob history |
+| `realm-converge` | RP-D25 (HLD G-5) | Converges every live dedicated realm: MFA browser flow, password reset, SMTP, themes, `tender-web` URIs | K8s CronJob history; `realm-converge: converge failed, retried next run` WARN per failing realm and the final `realm-converge complete … failed=N` log line |
 
-General health check for any job: K8s CronJob's `lastScheduleTime`/`lastSuccessfulTime` and pod logs. All jobs accept `RECONCILER_BATCH_LIMIT` (default 100) and `RECONCILER_TIMEOUT` (default 5m) — a job repeatedly timing out at the batch limit under a large backlog may need a temporarily larger `RECONCILER_BATCH_LIMIT` or more frequent scheduling, not a code change.
+General health check for any job: K8s CronJob's `lastScheduleTime`/`lastSuccessfulTime` and pod logs. All jobs accept `RECONCILER_BATCH_LIMIT` (default 100) and `RECONCILER_TIMEOUT` (default 5m; `realm-converge` runs with 50m) — a job repeatedly timing out at the batch limit under a large backlog may need a temporarily larger `RECONCILER_BATCH_LIMIT` or more frequent scheduling, not a code change.
 
 **Instrumentation note:** every reconciler job must *increment* its `*_deferred_total` counter on every defer, not merely register it at startup — otherwise the "deferred > 0 sustained" alert can never fire even when the job is genuinely stuck deferring the same rows repeatedly. Verify this behavior if a new deferred-style job is added.
 

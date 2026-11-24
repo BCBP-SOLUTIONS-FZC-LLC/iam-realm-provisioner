@@ -53,7 +53,6 @@ func TestTokenErrorPropagates(t *testing.T) {
 		"HardDeleteUsersInRealm": func() error { return a.HardDeleteUsersInRealm(ctx, "r", tenantID) },
 		"DeleteUser":             func() error { return a.DeleteUser(ctx, "r", userID) },
 		"RevokeUserSessions":     func() error { return a.RevokeUserSessions(ctx, "r", userID) },
-		"ForceLogoutRealm":       func() error { return a.ForceLogoutRealm(ctx, "r") },
 		"AssignRequiresMFA":      func() error { return a.AssignRequiresMFA(ctx, "r", userID) },
 		"RevokeRequiresMFA":      func() error { return a.RevokeRequiresMFA(ctx, "r", userID) },
 		"HasRequiresMFA": func() error {

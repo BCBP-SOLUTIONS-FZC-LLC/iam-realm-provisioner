@@ -262,7 +262,7 @@ func assertRateLimiterBudget(t *testing.T, r loadRunResult) {
 // assertRoughlyLinearScaling asserts total conversion wall-clock time
 // scales roughly proportionally with N, within a tolerance wide enough to
 // absorb the fixed per-conversion overhead (realm creation, OIDC client
-// registration, force-logout) that dominates more at small N than at
+// registration, per-user session revoke) that dominates more at small N than at
 // large N — so the *actual* time ratio is expected to run somewhat below
 // the raw N ratio, never above it by much.
 func assertRoughlyLinearScaling(t *testing.T, small, large loadRunResult) {

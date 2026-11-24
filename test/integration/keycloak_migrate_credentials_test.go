@@ -11,11 +11,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestKeycloakAdmin_MigrateUser_CredentialBranches exercises MigrateUser's
-// three credential-shape branches (§8.3, RP-3) in one container: TOTP-only
-// (copied, no re-enroll), WebAuthn-only (not copied — cannot migrate across
-// realms — but flags webauthn-register and preserves prior required
-// actions), and both together.
+// TestKeycloakAdmin_MigrateUser_CredentialBranches exercises MigrateUser
+// against a real Keycloak (§8.3, RP-3; HLD gap G-2). Credentials never move
+// (the Admin API returns no secrets; WebAuthn is realm-bound): every
+// migrated user gets UPDATE_PASSWORD, plus CONFIGURE_TOTP for a TOTP user
+// and webauthn-register for a passkey user, prior required actions kept.
+// A failed import restores the source user.
 func TestKeycloakAdmin_MigrateUser_CredentialBranches(t *testing.T) {
 	t.Parallel()
 	admin, baseURL := setupKeycloakWithURL(t)
@@ -35,70 +36,71 @@ func TestKeycloakAdmin_MigrateUser_CredentialBranches(t *testing.T) {
 	// both realms above already exist, or every raw call below 403s.
 	raw, tok := rawAdminClient(t, baseURL)
 
-	// KNOWN PRODUCTION BUG (found empirically here, not a test artifact):
-	// Keycloak's GET /users/{id}/credentials never returns secretData (the
-	// actual TOTP shared secret) — only the safe credentialData metadata —
-	// confirmed both via this real server and directly with curl against a
-	// throwaway container. MigrateUser (admin_users.go) copies whatever
-	// GetCredentials returns straight into the partialImport payload, so the
-	// copied "otp" credential is missing its secret and Keycloak rejects the
-	// import. RP-3 conversion of any user with an enrolled TOTP credential
-	// therefore fails today; see admin_users.go's MigrateUser/GetCredentials
-	// call. This subtest pins the actual (broken) behavior rather than the
-	// documented intent so a fix shows up as a test change, not a silent gap.
-	t.Run("totp_only_fails_secretData_not_copied", func(t *testing.T) {
-		email := "totp-" + uuid.NewString()[:8] + "@example.com"
-		id, err := raw.CreateUser(ctx, tok, sourceRealm, gocloak.User{
-			Username: &email, Email: &email, Enabled: gocloak.BoolP(true),
-			Credentials: &[]gocloak.CredentialRepresentation{otpCredential()},
-		})
+	migrate := func(t *testing.T, name string, required []string, creds ...gocloak.CredentialRepresentation) (string, bool) {
+		t.Helper()
+		email := name + "-" + uuid.NewString()[:8] + "@example.com"
+		u := gocloak.User{Username: &email, Email: &email, Enabled: gocloak.BoolP(true)}
+		if len(required) > 0 {
+			u.RequiredActions = &required
+		}
+		if len(creds) > 0 {
+			u.Credentials = &creds
+		}
+		id, err := raw.CreateUser(ctx, tok, sourceRealm, u)
 		require.NoError(t, err)
-		userID := uuid.MustParse(id)
+		require.NoError(t, raw.SetPassword(ctx, tok, id, sourceRealm, "Migrate-pass-1!", false))
 
-		_, err = admin.MigrateUser(ctx, sourceRealm, targetRealm, userID)
-		require.Error(t, err, "partialImport rejects an otp credential with no secretData (§8.3 TOTP-copy bug)")
-	})
-
-	t.Run("webauthn_only", func(t *testing.T) {
-		email := "webauthn-" + uuid.NewString()[:8] + "@example.com"
-		id, err := raw.CreateUser(ctx, tok, sourceRealm, gocloak.User{
-			Username: &email, Email: &email, Enabled: gocloak.BoolP(true),
-			RequiredActions: &[]string{"VERIFY_EMAIL"},
-			Credentials:     &[]gocloak.CredentialRepresentation{webauthnCredential()},
-		})
+		reenroll, err := admin.MigrateUser(ctx, sourceRealm, targetRealm, uuid.MustParse(id))
 		require.NoError(t, err)
-		userID := uuid.MustParse(id)
-
-		reenroll, err := admin.MigrateUser(ctx, sourceRealm, targetRealm, userID)
-		require.NoError(t, err)
-		require.True(t, reenroll, "a source WebAuthn credential must flag re-enrollment")
-
-		creds, err := raw.GetCredentials(ctx, tok, targetRealm, id)
-		require.NoError(t, err)
-		require.Empty(t, creds, "WebAuthn credentials cannot migrate across realms and must NOT be copied")
 
 		target, err := raw.GetUserByID(ctx, tok, targetRealm, id)
+		require.NoError(t, err, "sub preserved")
+		gotCreds, err := raw.GetCredentials(ctx, tok, targetRealm, id)
 		require.NoError(t, err)
+		require.Empty(t, gotCreds, "no credential (password, otp, webauthn) can move across realms")
+		_, err = raw.GetUserByID(ctx, tok, sourceRealm, id)
+		require.Error(t, err, "the source user is gone")
 		require.NotNil(t, target.RequiredActions)
-		require.ElementsMatch(t, []string{"VERIFY_EMAIL", "webauthn-register"}, *target.RequiredActions,
-			"webauthn-register must be appended, preserving the user's prior required actions")
+		t.Logf("required actions: %v", *target.RequiredActions)
+		return id, reenroll
+	}
+	actionsOf := func(t *testing.T, id string) []string {
+		u, err := raw.GetUserByID(ctx, tok, targetRealm, id)
+		require.NoError(t, err)
+		return *u.RequiredActions
+	}
+
+	t.Run("password_only", func(t *testing.T) {
+		id, reenroll := migrate(t, "pw", nil)
+		require.False(t, reenroll)
+		require.ElementsMatch(t, []string{"UPDATE_PASSWORD"}, actionsOf(t, id))
+	})
+	t.Run("totp", func(t *testing.T) {
+		id, reenroll := migrate(t, "totp", nil, otpCredential())
+		require.False(t, reenroll)
+		require.ElementsMatch(t, []string{"UPDATE_PASSWORD", "CONFIGURE_TOTP"}, actionsOf(t, id))
+	})
+	t.Run("webauthn_keeps_prior_actions", func(t *testing.T) {
+		id, reenroll := migrate(t, "webauthn", []string{"VERIFY_EMAIL"}, webauthnCredential())
+		require.True(t, reenroll, "a source WebAuthn credential must flag re-enrollment")
+		require.ElementsMatch(t, []string{"VERIFY_EMAIL", "UPDATE_PASSWORD", "webauthn-register"}, actionsOf(t, id))
+	})
+	t.Run("totp_and_webauthn", func(t *testing.T) {
+		id, reenroll := migrate(t, "both", nil, otpCredential(), webauthnCredential())
+		require.True(t, reenroll)
+		require.ElementsMatch(t, []string{"UPDATE_PASSWORD", "CONFIGURE_TOTP", "webauthn-register"}, actionsOf(t, id))
 	})
 
-	// Same root cause as totp_only_fails_secretData_not_copied above — the
-	// otp branch fails at partialImport before the webauthn required-action
-	// bookkeeping (which happens earlier in MigrateUser, before the delete
-	// +import) has any bearing on the outcome.
-	t.Run("totp_and_webauthn_fails_secretData_not_copied", func(t *testing.T) {
-		email := "both-" + uuid.NewString()[:8] + "@example.com"
-		id, err := raw.CreateUser(ctx, tok, sourceRealm, gocloak.User{
-			Username: &email, Email: &email, Enabled: gocloak.BoolP(true),
-			Credentials: &[]gocloak.CredentialRepresentation{otpCredential(), webauthnCredential()},
-		})
+	t.Run("requires_mfa_role_moves_with_the_user", func(t *testing.T) {
+		email := "mfa-" + uuid.NewString()[:8] + "@example.com"
+		id, err := raw.CreateUser(ctx, tok, sourceRealm, gocloak.User{Username: &email, Email: &email, Enabled: gocloak.BoolP(true)})
 		require.NoError(t, err)
-		userID := uuid.MustParse(id)
-
-		_, err = admin.MigrateUser(ctx, sourceRealm, targetRealm, userID)
-		require.Error(t, err)
+		require.NoError(t, admin.AssignRequiresMFA(ctx, sourceRealm, uuid.MustParse(id)))
+		_, err = admin.MigrateUser(ctx, sourceRealm, targetRealm, uuid.MustParse(id))
+		require.NoError(t, err)
+		has, err := admin.HasRequiresMFA(ctx, targetRealm, uuid.MustParse(id))
+		require.NoError(t, err)
+		require.True(t, has, "the MFA browser flow depends on requires-mfa, so it must survive the move")
 	})
 
 	t.Run("source_user_absent", func(t *testing.T) {
@@ -117,7 +119,9 @@ func TestKeycloakAdmin_MigrateUser_CredentialBranches(t *testing.T) {
 		_, err = admin.MigrateUser(ctx, sourceRealm, "does-not-exist-"+uuid.NewString()[:8], userID)
 		require.Error(t, err, "partialImport against a nonexistent realm must surface an error")
 
-		_, getErr := raw.GetUserByID(ctx, tok, sourceRealm, id)
-		require.Error(t, getErr, "the source user is deleted before the target import attempt, by design (§8.3)")
+		restored, getErr := raw.GetUserByID(ctx, tok, sourceRealm, id)
+		require.NoError(t, getErr, "a failed import restores the source user (same id), so a failed conversion loses nobody")
+		require.Equal(t, email, *restored.Email)
+		require.Contains(t, *restored.RequiredActions, "UPDATE_PASSWORD", "the delete took the password, so the restored user must set one")
 	})
 }

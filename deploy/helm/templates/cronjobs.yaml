@@ -1,7 +1,8 @@
 {{- /*
-Eight reconciler CronJobs, all from ONE manifest (cmd/reconciler/main.go's
+Nine reconciler CronJobs, all from ONE manifest (cmd/reconciler/main.go's
 own header comment names this file "deploy/helm/templates/cronjobs.yaml"):
-RP-C1..RP-C4 (§8.7-8.10), orphaned-signup-reap (§8.7) and three
+RP-C1..RP-C4 (§8.7-8.10), orphaned-signup-reap (§8.7), realm-converge
+(HLD G-5) and three
 maintenance jobs (outbox-prune, processed-events-prune, ledger-prune), each
 a --job value in cmd/reconciler/main.go's registry.
 
@@ -66,7 +67,15 @@ spec:
               securityContext:
                 {{- toYaml $.Values.securityContext | nindent 16 }}
               env:
+                {{- $jobEnv := default (dict) $job.env }}
                 {{- range $envKey, $envVal := $.Values.env }}
+                {{- if not (hasKey $jobEnv $envKey) }}
+                - name: {{ $envKey }}
+                  value: {{ $envVal | quote }}
+                {{- end }}
+                {{- end }}
+                {{- /* Per-job overrides (e.g. realm-converge's longer RECONCILER_TIMEOUT). */}}
+                {{- range $envKey, $envVal := $jobEnv }}
                 - name: {{ $envKey }}
                   value: {{ $envVal | quote }}
                 {{- end }}
@@ -77,6 +86,14 @@ spec:
                     secretKeyRef:
                       name: {{ $secretName }}
                       key: {{ . }}
+                {{- end }}
+                {{- range $.Values.envFromSecretOptional }}
+                - name: {{ . }}
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ $secretName }}
+                      key: {{ . }}
+                      optional: true
                 {{- end }}
               resources:
                 {{- toYaml $job.resources | nindent 16 }}
