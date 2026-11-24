@@ -24,7 +24,7 @@ import (
 // It implements just enough of the Admin API surface that
 // internal/adapter/outbound/keycloak.Admin's Convert-path methods
 // (CreateRealmFromTemplate, RegisterOIDCClients, ListUsersByTenant,
-// MigrateUser, ForceLogoutRealm) exercise real gocloak HTTP calls against
+// RevokeUserSessions, MigrateUser) exercise real gocloak HTTP calls against
 // it, following the same httptest.Server-behind-gocloak.NewClient pattern
 // already proven in internal/adapter/outbound/keycloak/admin_token_test.go
 // and internal/adapter/outbound/keycloak/fake_admin_test.go's newFakeAdmin
@@ -126,7 +126,7 @@ func (f *fakeKeycloakServer) handle(w http.ResponseWriter, r *http.Request) {
 		return
 
 	case strings.HasSuffix(path, "/logout"):
-		// LogoutAllSessions (ForceLogoutRealm, per user).
+		// LogoutAllSessions (RevokeUserSessions, per migrated user).
 		writeJSON(w, http.StatusNoContent, "")
 		return
 
@@ -201,12 +201,9 @@ func (f *fakeKeycloakServer) handle(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fakeKeycloakServer) handleGetUsers(w http.ResponseWriter, r *http.Request) {
-	// ListUsersByTenant carries ?q=tenant_id:<id>; ForceLogoutRealm's
-	// GetUsers(realm, GetUsersParams{}) carries no query at all — by the
-	// time conversion calls ForceLogoutRealm every source user has already
-	// been deleted (MigrateUser's delete-then-import step), so returning
-	// an empty list here is the faithful real-Keycloak behavior, not a
-	// simplification.
+	// ListUsersByTenant carries ?q=tenant_id:<id>. The Convert path makes
+	// no unfiltered GetUsers call (G-3: it never lists the whole shared
+	// realm), so a query-less list is answered with an empty list.
 	if r.URL.RawQuery == "" {
 		writeJSON(w, http.StatusOK, `[]`)
 		return

@@ -1,6 +1,6 @@
 // Package main is the single-binary reconciler entry point (§13.1).
 // Selects a job by --job flag or RECONCILER_JOB env var and dispatches to
-// the matching handler. Each of the 8 CronJobs in
+// the matching handler. Each of the 9 CronJobs in
 // deploy/helm/templates/cronjobs.yaml invokes this binary with a different
 // --job value.
 package main
@@ -46,6 +46,7 @@ var registry = map[string]jobs.Func{
 	"processed-events-prune": jobs.ProcessedEventsPrune,
 	"ledger-prune":           jobs.LedgerPrune,
 	"orphaned-signup-reap":   jobs.OrphanedSignupReap,
+	"realm-converge":         jobs.RealmConverge,
 }
 
 func main() {
@@ -219,7 +220,29 @@ func run() int {
 	outboxPublisher := eventbusadapter.New(serviceName, enqueueCodec).WithLogger(rawLog)
 	txRunner := pgadapter.NewTxRunner(sysPool, outboxPublisher)
 
+	// realm-converge (HLD G-5) writes the same environment-specific realm
+	// settings the server applies: tender-web's URIs, SMTP relay, themes.
+	// Only that job reads them, so a mistake in them cannot stop the other
+	// jobs (GDPR erasure among them).
+	var webClient keycloakadapter.WebClientConfig
+	var realmCfg keycloakadapter.RealmConfig
+	if jobName == "realm-converge" {
+		var err error
+		if webClient, err = keycloakadapter.WebClientConfigFromEnv(); err != nil {
+			drainPools()
+			die("web client config: %v", err)
+			return 1
+		}
+		if realmCfg, err = keycloakadapter.RealmConfigFromEnv(); err != nil {
+			drainPools()
+			die("realm config: %v", err)
+			return 1
+		}
+	}
 	keycloakAdmin := keycloakadapter.New(keycloakadapter.Config{
+		Web:            webClient,
+		Realm:          realmCfg,
+		SharedRealm:    envOr("SHARED_TRIAL_REALM", "trial"),
 		BaseURL:        mustEnv("KEYCLOAK_BASE_URL", appEnv),
 		AdminRealm:     envOr("KEYCLOAK_ADMIN_REALM", "master"),
 		ClientID:       envOr("KEYCLOAK_ADMIN_CLIENT_ID", "iam-realm-provisioner"),

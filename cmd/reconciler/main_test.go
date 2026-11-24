@@ -105,6 +105,7 @@ func TestRegistryNames(t *testing.T) {
 	assert.Contains(t, names, "trial-expiry")
 	assert.Contains(t, names, "outbox-prune")
 	assert.Contains(t, names, "orphaned-signup-reap")
+	assert.Contains(t, names, "realm-converge")
 }
 
 func TestEnvOr(t *testing.T) {

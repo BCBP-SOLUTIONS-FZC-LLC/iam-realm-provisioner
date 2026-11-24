@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/core/domain"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/core/service"
 )
 
@@ -34,8 +35,16 @@ func TestRevertConversion_Success(t *testing.T) {
 	var migratedFrom, migratedTo string
 	var deletedRealm string
 	kc.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) {
-		assert.Equal(t, "tenant-abcd1234", realmName)
+		// The dedicated realm lists the users to move back; "trial", after
+		// the commit, the users to send the welcome email (G-2).
+		assert.Contains(t, []string{"tenant-abcd1234", "trial"}, realmName)
 		return []uuid.UUID{user1}, nil
+	}
+	var emailed []string
+	kc.SendActionsEmailFn = func(ctx context.Context, realmName string, uid uuid.UUID, actions []string, lifespan time.Duration, link *port.ActionLink) error {
+		assert.Equal(t, []string{"UPDATE_PASSWORD"}, actions)
+		emailed = append(emailed, realmName+"/"+uid.String())
+		return nil
 	}
 	kc.MigrateUserFn = func(ctx context.Context, sourceRealm, targetRealm string, uid uuid.UUID) (bool, error) {
 		migratedFrom, migratedTo = sourceRealm, targetRealm
@@ -53,6 +62,8 @@ func TestRevertConversion_Success(t *testing.T) {
 	assert.Equal(t, "tenant-abcd1234", migratedFrom)
 	assert.Equal(t, "trial", migratedTo)
 	assert.Equal(t, "tenant-abcd1234", deletedRealm)
+	require.NoError(t, svc.Drain(context.Background()), "the welcome emails run in the background")
+	assert.Equal(t, []string{"trial/" + user1.String()}, emailed)
 
 	row, err := realms.FindByTenantID(context.Background(), tenantID)
 	require.NoError(t, err)
@@ -278,7 +289,8 @@ func TestRevertConversion_IdempotentReplay(t *testing.T) {
 	require.NoError(t, err)
 	second, err := svc.RevertConversion(context.Background(), "rev-8", tenantID, "", 7, 14)
 	require.NoError(t, err)
-	assert.Equal(t, 1, calls)
+	require.NoError(t, svc.Drain(context.Background()))
+	assert.Equal(t, 2, calls, "the first run lists the users to move back and, after commit, the users to email; the replay neither")
 	assert.Equal(t, first, second)
 }
 

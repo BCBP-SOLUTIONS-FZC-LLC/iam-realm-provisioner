@@ -4,8 +4,8 @@
 # serves the HTTP API (RP-1..RP-16) AND runs the three inbound SQS
 # consumers (membership-realm-q, tenant-realm-q, billing-realm-q) plus the
 # transactional-outbox Runner in-process — same "one process, several
-# responsibilities" pattern as the sibling IAM services. Eight CronJobs
-# (RP-C1..RP-C4, orphaned-signup-reap, plus outbox-prune/
+# responsibilities" pattern as the sibling IAM services. Nine CronJobs
+# (RP-C1..RP-C4, orphaned-signup-reap, realm-converge, plus outbox-prune/
 # processed-events-prune/ledger-prune, §8.7-8.10, §15) run
 # from the SAME image (it carries both binaries — see the repo-root
 # Dockerfile), each overriding `command` to invoke
@@ -193,6 +193,36 @@ env:
   WEB_APP_EXTRA_BASE_URLS: ""
   WEB_CLIENT_ID: "tender-web"
 
+  # Outgoing mail for every realm (HLD §4.2, G-5): Keycloak's smtpServer,
+  # written to the shared trial realm at every server start and to every
+  # dedicated realm at creation and by the realm-converge CronJob. It sends
+  # the verify, invitation, password-reset and conversion-welcome emails.
+  # In AWS this is the SES SMTP relay, set at deploy time, e.g.
+  #   SMTP_HOST: "email-smtp.ap-south-1.amazonaws.com"
+  #   SMTP_FROM: "no-reply@bcbpsolutions.com"
+  #   SMTP_USER: "<SES SMTP user name>"
+  # with SMTP_PASSWORD (the SES SMTP password) in the Secret
+  # (envFromSecretOptional below). Like KEYCLOAK_ADMIN_CLIENT_SECRET, its
+  # source of truth is OpenBao: in AWS, existingSecret is synced from
+  # OpenBao by External Secrets, so the value is never in git, the image or
+  # the chart; secretValues is for dev/CI only. Empty SMTP_HOST = unmanaged: realms keep
+  # whatever SMTP they have, and without one Keycloak sends no email. A
+  # partial setting (SMTP_FROM without SMTP_HOST, SMTP_USER without
+  # SMTP_PASSWORD, ...) fails startup.
+  SMTP_HOST: ""
+  SMTP_PORT: "587"
+  SMTP_STARTTLS: "true"
+  SMTP_SSL: "false"
+  SMTP_FROM: ""
+  SMTP_REPLY_TO: ""
+  SMTP_FROM_DISPLAY_NAME: ""
+  SMTP_USER: ""
+  # Login and email themes (Keycloak theme names, deployed with Keycloak by
+  # Keycloak ops; the web team owns their content, incl. the A4 MFA
+  # explainer). Empty = Keycloak's default theme.
+  KEYCLOAK_LOGIN_THEME: ""
+  KEYCLOAK_EMAIL_THEME: ""
+
   # OpenBao (per-tenant IdP secrets + Keycloak admin credential, §12) — no
   # static token: this pod authenticates via its ServiceAccount JWT against
   # OpenBao's Kubernetes auth method (BAO_AUTH_ROLE).
@@ -286,6 +316,12 @@ envFromSecret:
   - SQS_BILLING_REALM_QUEUE_URL
   - DOCS_AUTH_TOKEN
 
+# Secret-held env vars that may be absent (secretKeyRef optional: true): a
+# missing key leaves the variable unset instead of failing the pod.
+# SMTP_PASSWORD is the SES SMTP password; set it together with SMTP_USER.
+envFromSecretOptional:
+  - SMTP_PASSWORD
+
 # existingSecret — preferred for production. Set to the name of a
 # pre-existing Kubernetes Secret whose keys match envFromSecret. When set,
 # the chart creates no Secret resource and secretValues is ignored.
@@ -314,6 +350,7 @@ secretValues:
   SQS_TENANT_REALM_QUEUE_URL: ""
   SQS_BILLING_REALM_QUEUE_URL: ""
   DOCS_AUTH_TOKEN: ""
+  SMTP_PASSWORD: ""
 
 # Shutdown budget (cmd/server/main.go): in parallel HTTP drain (30s), SQS
 # consumer drain (SQS_DRAIN_TIMEOUT, 15s) and in-flight RP-3 conversions
@@ -739,6 +776,28 @@ cronjobs:
     # comment above for why an equal value hard-kills the Job before the
     # app's own internal deadline can fire.
     activeDeadlineSeconds: 360
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 250m
+        memory: 128Mi
+  realmConverge:
+    enabled: true
+    # HLD G-5: converge every dedicated realm (MFA flow, password reset,
+    # themes, SMTP, tender-web URIs). Daily; this chart's own choice.
+    schedule: "0 6 * * *"
+    jobName: realm-converge
+    concurrencyPolicy: Forbid
+    successfulJobsHistoryLimit: 3
+    failedJobsHistoryLimit: 3
+    # Every dedicated realm is visited, at KEYCLOAK_RATE_LIMIT_RPS, so this
+    # job gets a longer budget than the 5m default. activeDeadlineSeconds
+    # must exceed RECONCILER_TIMEOUT (see realmConfigReconcile).
+    env:
+      RECONCILER_TIMEOUT: "50m"
+    activeDeadlineSeconds: 3300
     resources:
       requests:
         cpu: 100m

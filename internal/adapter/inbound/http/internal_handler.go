@@ -228,7 +228,7 @@ type convertRequest struct {
 // Convert handles RP-3 (POST /tenants/:id/convert).
 //
 // @Summary      RP-3 — Convert trial tenant to dedicated realm
-// @Description  Migrates users from the shared trial realm to a new dedicated realm, preserving Keycloak sub UUIDs. TOTP credentials are copied; WebAuthn requires re-enrolment. Idempotent on Idempotency-Key reuse. Named callers: Billing (commercial-system principal, CD-19 allow-list — drives the conversion saga after Stripe confirms payment), Signup BFF (iam-system). Audit actor: the caller's principal is logged (commercial-system or iam-system).
+// @Description  Migrates users from the shared trial realm to a new dedicated realm, preserving Keycloak sub UUIDs. No credential is copied (the Admin API returns no secrets): each moved user gets UPDATE_PASSWORD, plus CONFIGURE_TOTP / webauthn-register for the factors they held, and is emailed a set-up link after the commit. Only the converting tenant's users are signed out of the shared realm. Idempotent on Idempotency-Key reuse. Named callers: Billing (commercial-system principal, CD-19 allow-list — drives the conversion saga after Stripe confirms payment), Signup BFF (iam-system). Audit actor: the caller's principal is logged (commercial-system or iam-system).
 // @Tags         Provisioning
 // @Accept       json
 // @Produce      json

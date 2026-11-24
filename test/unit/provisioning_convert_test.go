@@ -27,7 +27,7 @@ func stubConvertKeycloak(kc *mockKeycloakAdmin) {
 	kc.CreateRealmFromTemplateFn = func(ctx context.Context, realmName, v string) error { return nil }
 	kc.RegisterOIDCClientsFn = func(ctx context.Context, realmName, slug string) ([]string, error) { return nil, nil }
 	kc.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) { return nil, nil }
-	kc.ForceLogoutRealmFn = func(ctx context.Context, realmName string) error { return nil }
+	kc.RevokeUserSessionsFn = func(ctx context.Context, realmName string, uid uuid.UUID) error { return nil }
 }
 
 // G-1 (HLD v1.59 §17.2): the converted realm is tenant-<slug>, from the slug
@@ -142,7 +142,7 @@ func TestConvert_Success_DeletesThePersistedOldClientID_NotADerivedName(t *testi
 	kc.CreateRealmFromTemplateFn = func(ctx context.Context, realmName, v string) error { return nil }
 	kc.RegisterOIDCClientsFn = func(ctx context.Context, realmName, slug string) ([]string, error) { return nil, nil }
 	kc.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) { return nil, nil }
-	kc.ForceLogoutRealmFn = func(ctx context.Context, realmName string) error { return nil }
+	kc.RevokeUserSessionsFn = func(ctx context.Context, realmName string, uid uuid.UUID) error { return nil }
 	var deletedClientID string
 	kc.DeleteServiceAccountClientIfExistsFn = func(ctx context.Context, realmName, clientID string) error {
 		deletedClientID = clientID
@@ -165,16 +165,34 @@ func TestConvert_Success(t *testing.T) {
 		return []string{"tender-web", "tender-mobile", "tender-gateway"}, nil
 	}
 	kc.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) {
-		assert.Equal(t, "trial", realmName)
+		// "trial" lists the users to move; "tenant-acme", after the
+		// commit, the users to send the welcome email.
+		assert.Contains(t, []string{"trial", "tenant-acme"}, realmName)
 		return []uuid.UUID{user1, user2}, nil
+	}
+	// G-2: passwords cannot move, so every moved user is emailed a link to
+	// set a new one, ending on their workspace.
+	type email struct {
+		realm   string
+		user    uuid.UUID
+		actions []string
+	}
+	var emails []email
+	kc.SendActionsEmailFn = func(ctx context.Context, realmName string, uid uuid.UUID, actions []string, lifespan time.Duration, link *port.ActionLink) error {
+		emails = append(emails, email{realmName, uid, actions})
+		assert.Equal(t, service.MigratedUserLifespan, lifespan)
+		return nil
 	}
 	migrated := map[uuid.UUID]bool{}
 	kc.MigrateUserFn = func(ctx context.Context, sourceRealm, targetRealm string, uid uuid.UUID) (bool, error) {
 		migrated[uid] = true
 		return uid == user2, nil // user2 needs WebAuthn re-enroll
 	}
-	kc.ForceLogoutRealmFn = func(ctx context.Context, realmName string) error {
-		assert.Equal(t, "trial", realmName)
+	// G-3: no realm-wide logout and no service-side revoke — MigrateUser
+	// signs each moved user out of the shared realm right before deleting
+	// them there.
+	kc.RevokeUserSessionsFn = func(ctx context.Context, realmName string, uid uuid.UUID) error {
+		t.Errorf("Convert must not revoke sessions itself (got %s in %s)", uid, realmName)
 		return nil
 	}
 	var deletedOldClientRealm, deletedOldClientID string
@@ -197,6 +215,11 @@ func TestConvert_Success(t *testing.T) {
 	assert.True(t, result.SharedSessionsTerminated)
 	assert.True(t, migrated[user1])
 	assert.True(t, migrated[user2])
+	require.NoError(t, svc.Drain(context.Background()), "the welcome emails run in the background")
+	assert.Equal(t, []email{
+		{"tenant-acme", user1, []string{"UPDATE_PASSWORD"}},
+		{"tenant-acme", user2, []string{"UPDATE_PASSWORD"}},
+	}, emails)
 
 	row, err := realms.FindByTenantID(context.Background(), tenantID)
 	require.NoError(t, err)
@@ -225,7 +248,7 @@ func TestConvert_Success_StaleClientDeleteFails_LoggedNotPropagated(t *testing.T
 	kc.CreateRealmFromTemplateFn = func(ctx context.Context, realmName, v string) error { return nil }
 	kc.RegisterOIDCClientsFn = func(ctx context.Context, realmName, slug string) ([]string, error) { return nil, nil }
 	kc.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) { return nil, nil }
-	kc.ForceLogoutRealmFn = func(ctx context.Context, realmName string) error { return nil }
+	kc.RevokeUserSessionsFn = func(ctx context.Context, realmName string, uid uuid.UUID) error { return nil }
 	kc.DeleteServiceAccountClientIfExistsFn = func(ctx context.Context, realmName, clientID string) error {
 		return errors.New("keycloak down")
 	}
@@ -253,9 +276,11 @@ func TestConvert_AlreadyDedicated_Rejected(t *testing.T) {
 	assert.Equal(t, domain.ErrRealmAlreadyDedicated, de.Code)
 }
 
-// A mid-migration Keycloak failure must trigger compensating teardown of
-// the new dedicated realm (§9.3) and leave the shared realm row untouched.
-func TestConvert_MigrationFailure_CompensatingTeardown(t *testing.T) {
+// A mid-migration Keycloak failure leaves the shared realm row untouched.
+// A failed MigrateUser never tears the new realm down: the user may already
+// sit only there (the source is deleted before the import, and a lost
+// import response looks like a failure). The retry resumes into the realm.
+func TestConvert_MigrationFailure_KeepsRealmForResume(t *testing.T) {
 	svc, kc, realms, idem, pub := newProvisioningTestService(t)
 	tenantID := uuid.New()
 	seedSharedRealm(realms, tenantID)
@@ -269,6 +294,7 @@ func TestConvert_MigrationFailure_CompensatingTeardown(t *testing.T) {
 	kc.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) {
 		return []uuid.UUID{user1}, nil
 	}
+	kc.RevokeUserSessionsFn = func(ctx context.Context, realmName string, uid uuid.UUID) error { return nil }
 	kc.MigrateUserFn = func(ctx context.Context, sourceRealm, targetRealm string, uid uuid.UUID) (bool, error) {
 		return false, domain.NewError(domain.ErrKeycloakUnavailable, "boom")
 	}
@@ -283,7 +309,7 @@ func TestConvert_MigrationFailure_CompensatingTeardown(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, domain.ErrConversionFailed, de.Code)
 
-	require.Len(t, deletedRealms, 1, "the partially-created dedicated realm must be torn down")
+	require.Empty(t, deletedRealms, "a realm a user may already have moved into must never be torn down")
 
 	row, err := realms.FindByTenantID(context.Background(), tenantID)
 	require.NoError(t, err)
@@ -383,11 +409,18 @@ func TestConvert_Retry_AfterPartialMigrationFailure_ResumesAgainstExistingRealm(
 	kc.MigrateUserFn = func(ctx context.Context, sourceRealm, targetRealm string, uid uuid.UUID) (bool, error) {
 		return false, nil
 	}
-	kc.ForceLogoutRealmFn = func(ctx context.Context, realmName string) error { return nil }
+	// The resumed realm is converged (finishing a setup the first attempt
+	// may not have reached) before anyone is imported into it.
+	var converged []string
+	kc.ConvergeRealmFn = func(ctx context.Context, realmName string) error {
+		converged = append(converged, realmName)
+		return nil
+	}
 
 	result, err := svc.Convert(context.Background(), "conv-key-retry", tenantID, service.ConvertRequest{Plan: "pro"})
 	require.NoError(t, err)
 	assert.Equal(t, "dedicated", result.Strategy)
+	assert.Equal(t, []string{"tenant-acme"}, converged)
 	assert.Zero(t, deleteCalls, "the resumed realm must never be deleted across either attempt")
 	assert.Len(t, pub.events, 2)
 
@@ -503,7 +536,7 @@ func TestConvert_MintPlatformAutomation_CarriesPrincipalAcrossRealms(t *testing.
 	kc.CreateRealmFromTemplateFn = func(ctx context.Context, realmName, v string) error { return nil }
 	kc.RegisterOIDCClientsFn = func(ctx context.Context, realmName, slug string) ([]string, error) { return nil, nil }
 	kc.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) { return nil, nil }
-	kc.ForceLogoutRealmFn = func(ctx context.Context, realmName string) error { return nil }
+	kc.RevokeUserSessionsFn = func(ctx context.Context, realmName string, uid uuid.UUID) error { return nil }
 	var gotClientID string
 	kc.CreateServiceAccountClientFn = func(ctx context.Context, realmName, clientID, jwksURL string) (uuid.UUID, bool, error) {
 		gotClientID = clientID
@@ -548,26 +581,42 @@ func TestConvert_ListUsersByTenantFails_TeardownCalled(t *testing.T) {
 	assert.NotEmpty(t, deletedRealm)
 }
 
-// ForceLogoutRealm failing is best-effort — logged WARN, non-fatal, the
-// conversion still completes successfully.
-func TestConvert_ForceLogoutRealmFails_NonFatal(t *testing.T) {
-	svc, kc, realms, _, pub := newProvisioningTestService(t)
-	logger := &mockLogger{}
-	svc.WithLogger(logger)
-	tenantID := uuid.New()
-	seedSharedRealm(realms, tenantID)
-	kc.CreateRealmFromTemplateFn = func(ctx context.Context, realmName, v string) error { return nil }
-	kc.RegisterOIDCClientsFn = func(ctx context.Context, realmName, slug string) ([]string, error) { return nil, nil }
-	kc.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) { return nil, nil }
-	kc.ForceLogoutRealmFn = func(ctx context.Context, realmName string) error {
-		return domain.NewError(domain.ErrKeycloakUnavailable, "boom")
+// A user whom a failed MigrateUser restored to the shared realm has lost
+// their password, so they are emailed an UPDATE_PASSWORD link; any other
+// MigrateUser failure (the user untouched) sends nothing.
+func TestConvert_MigrateFailure_EmailsOnlyARestoredUser(t *testing.T) {
+	for name, restored := range map[string]bool{"restored": true, "untouched": false} {
+		t.Run(name, func(t *testing.T) {
+			svc, kc, realms, _, _ := newProvisioningTestService(t)
+			tenantID := uuid.New()
+			seedSharedRealm(realms, tenantID)
+			stubConvertKeycloak(kc)
+			user := uuid.New()
+			kc.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) {
+				return []uuid.UUID{user}, nil
+			}
+			kc.MigrateUserFn = func(ctx context.Context, src, dst string, uid uuid.UUID) (bool, error) {
+				err := domain.NewError(domain.ErrKeycloakUnavailable, "import failed")
+				if restored {
+					return false, errors.Join(err, port.ErrSourceUserRestored)
+				}
+				return false, err
+			}
+			var emailed []string
+			kc.SendActionsEmailFn = func(ctx context.Context, realmName string, uid uuid.UUID, actions []string, lifespan time.Duration, link *port.ActionLink) error {
+				emailed = append(emailed, realmName+"/"+uid.String())
+				assert.Equal(t, []string{"UPDATE_PASSWORD"}, actions)
+				return nil
+			}
+			_, err := svc.Convert(context.Background(), "conv-key-restored-"+name, tenantID, service.ConvertRequest{Plan: "pro"})
+			require.Error(t, err)
+			if restored {
+				assert.Equal(t, []string{"trial/" + user.String()}, emailed)
+			} else {
+				assert.Empty(t, emailed)
+			}
+		})
 	}
-
-	result, err := svc.Convert(context.Background(), "conv-key-8", tenantID, service.ConvertRequest{Plan: "pro"})
-	require.NoError(t, err)
-	assert.Equal(t, "dedicated", result.Strategy)
-	assert.Len(t, pub.events, 2, "conversion still completes despite the non-fatal force-logout failure")
-	assert.GreaterOrEqual(t, logger.warnCalls, 1)
 }
 
 func TestConvert_IdempotentReplay(t *testing.T) {
@@ -578,7 +627,7 @@ func TestConvert_IdempotentReplay(t *testing.T) {
 	kc.CreateRealmFromTemplateFn = func(ctx context.Context, realmName, v string) error { calls++; return nil }
 	kc.RegisterOIDCClientsFn = func(ctx context.Context, realmName, slug string) ([]string, error) { return nil, nil }
 	kc.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) { return nil, nil }
-	kc.ForceLogoutRealmFn = func(ctx context.Context, realmName string) error { return nil }
+	kc.RevokeUserSessionsFn = func(ctx context.Context, realmName string, uid uuid.UUID) error { return nil }
 
 	req := service.ConvertRequest{Plan: "pro"}
 	first, err := svc.Convert(context.Background(), "conv-key-9", tenantID, req)
@@ -602,7 +651,7 @@ func TestConvert_IdempotencyCompleteFailure_LoggedNotPropagated(t *testing.T) {
 	kc.CreateRealmFromTemplateFn = func(ctx context.Context, realmName, v string) error { return nil }
 	kc.RegisterOIDCClientsFn = func(ctx context.Context, realmName, slug string) ([]string, error) { return nil, nil }
 	kc.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) { return nil, nil }
-	kc.ForceLogoutRealmFn = func(ctx context.Context, realmName string) error { return nil }
+	kc.RevokeUserSessionsFn = func(ctx context.Context, realmName string, uid uuid.UUID) error { return nil }
 
 	result, err := svc.Convert(context.Background(), "conv-key-10", tenantID, service.ConvertRequest{Plan: "pro"})
 	require.NoError(t, err)
@@ -638,7 +687,7 @@ func TestConvert_UpdateFails_NoTeardown_MarksIdempotencyFailed(t *testing.T) {
 	kc.CreateRealmFromTemplateFn = func(ctx context.Context, realmName, v string) error { return nil }
 	kc.RegisterOIDCClientsFn = func(ctx context.Context, realmName, slug string) ([]string, error) { return nil, nil }
 	kc.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) { return nil, nil }
-	kc.ForceLogoutRealmFn = func(ctx context.Context, realmName string) error { return nil }
+	kc.RevokeUserSessionsFn = func(ctx context.Context, realmName string, uid uuid.UUID) error { return nil }
 	var teardownCalled bool
 	kc.DeleteRealmIfExistsFn = func(ctx context.Context, realmName string) error { teardownCalled = true; return nil }
 
@@ -658,7 +707,7 @@ func TestConvert_FirstEventEnqueueFails(t *testing.T) {
 	kc.CreateRealmFromTemplateFn = func(ctx context.Context, realmName, v string) error { return nil }
 	kc.RegisterOIDCClientsFn = func(ctx context.Context, realmName, slug string) ([]string, error) { return nil, nil }
 	kc.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) { return nil, nil }
-	kc.ForceLogoutRealmFn = func(ctx context.Context, realmName string) error { return nil }
+	kc.RevokeUserSessionsFn = func(ctx context.Context, realmName string, uid uuid.UUID) error { return nil }
 	pub.EnqueueErr = errors.New("outbox unavailable")
 	pub.FailFromCall = 1
 
@@ -682,7 +731,7 @@ func TestConvert_NoEventPublisherInContext_StillCommitsLocally(t *testing.T) {
 	kc.CreateRealmFromTemplateFn = func(ctx context.Context, realmName, v string) error { return nil }
 	kc.RegisterOIDCClientsFn = func(ctx context.Context, realmName, slug string) ([]string, error) { return nil, nil }
 	kc.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) { return nil, nil }
-	kc.ForceLogoutRealmFn = func(ctx context.Context, realmName string) error { return nil }
+	kc.RevokeUserSessionsFn = func(ctx context.Context, realmName string, uid uuid.UUID) error { return nil }
 
 	result, err := svc.Convert(context.Background(), "conv-key-14", tenantID, service.ConvertRequest{Plan: "pro"})
 	require.NoError(t, err)
@@ -716,7 +765,7 @@ func TestConvert_RequestDoneFirst_ReturnsInProgress_ConversionCompletes(t *testi
 		assert.NoError(t, ctx.Err(), "the migration must not run on the request's cancelled context")
 		return false, nil
 	}
-	kc.ForceLogoutRealmFn = func(ctx context.Context, realmName string) error { return nil }
+	kc.RevokeUserSessionsFn = func(ctx context.Context, realmName string, uid uuid.UUID) error { return nil }
 	kc.DeleteServiceAccountClientIfExistsFn = func(ctx context.Context, realmName, clientID string) error { return nil }
 
 	reqCtx, cancel := context.WithCancel(context.Background())
@@ -863,7 +912,7 @@ func TestConvert_PrincipalLifecycleSequence_TS4_TS1_TS2_ThenClientDelete(t *test
 	kc.CreateRealmFromTemplateFn = func(ctx context.Context, realmName, v string) error { return nil }
 	kc.RegisterOIDCClientsFn = func(ctx context.Context, realmName, slug string) ([]string, error) { return nil, nil }
 	kc.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) { return nil, nil }
-	kc.ForceLogoutRealmFn = func(ctx context.Context, realmName string) error { return nil }
+	kc.RevokeUserSessionsFn = func(ctx context.Context, realmName string, uid uuid.UUID) error { return nil }
 
 	result, err := svc.Convert(context.Background(), "conv-seq-key", tenantID, service.ConvertRequest{Plan: "pro"})
 	require.NoError(t, err)
@@ -900,7 +949,7 @@ func TestConvert_TS2RevokeCredentialFails_NonFatal(t *testing.T) {
 	kc.CreateRealmFromTemplateFn = func(ctx context.Context, realmName, v string) error { return nil }
 	kc.RegisterOIDCClientsFn = func(ctx context.Context, realmName, slug string) ([]string, error) { return nil, nil }
 	kc.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) { return nil, nil }
-	kc.ForceLogoutRealmFn = func(ctx context.Context, realmName string) error { return nil }
+	kc.RevokeUserSessionsFn = func(ctx context.Context, realmName string, uid uuid.UUID) error { return nil }
 
 	result, err := svc.Convert(context.Background(), "conv-ts2-fail", tenantID, service.ConvertRequest{Plan: "pro"})
 	require.NoError(t, err, "TS-2 failure must not fail an already-committed conversion")
@@ -932,9 +981,70 @@ func TestConvert_NoPriorPrincipal_TS2Skipped(t *testing.T) {
 	kc.CreateRealmFromTemplateFn = func(ctx context.Context, realmName, v string) error { return nil }
 	kc.RegisterOIDCClientsFn = func(ctx context.Context, realmName, slug string) ([]string, error) { return nil, nil }
 	kc.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) { return nil, nil }
-	kc.ForceLogoutRealmFn = func(ctx context.Context, realmName string) error { return nil }
+	kc.RevokeUserSessionsFn = func(ctx context.Context, realmName string, uid uuid.UUID) error { return nil }
 
 	result, err := svc.Convert(context.Background(), "conv-no-old-principal", tenantID, service.ConvertRequest{Plan: "pro"})
 	require.NoError(t, err)
 	assert.Equal(t, "dedicated", result.Strategy)
+}
+
+// G-2: the welcome email is best-effort and after the commit — neither a
+// failed listing nor a failed send fails the conversion.
+func TestConvert_WelcomeEmailFailures_NonFatal(t *testing.T) {
+	for name, listFails := range map[string]bool{"list fails": true, "send fails": false} {
+		t.Run(name, func(t *testing.T) {
+			svc, kc, realms, _, pub := newProvisioningTestService(t)
+			logger := &mockLogger{}
+			svc.WithLogger(logger)
+			tenantID := uuid.New()
+			seedSharedRealm(realms, tenantID)
+			stubConvertKeycloak(kc)
+			user := uuid.New()
+			kc.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) {
+				if realmName == "trial" {
+					return []uuid.UUID{user}, nil
+				}
+				if listFails {
+					return nil, errors.New("keycloak down")
+				}
+				return []uuid.UUID{user}, nil
+			}
+			kc.MigrateUserFn = func(ctx context.Context, src, dst string, uid uuid.UUID) (bool, error) { return false, nil }
+			kc.SendActionsEmailFn = func(ctx context.Context, realmName string, uid uuid.UUID, actions []string, lifespan time.Duration, link *port.ActionLink) error {
+				return errors.New("no SMTP configured")
+			}
+
+			result, err := svc.Convert(context.Background(), "conv-key-email-"+name, tenantID, service.ConvertRequest{Plan: "pro"})
+			require.NoError(t, err)
+			require.NoError(t, svc.Drain(context.Background()))
+			assert.Equal(t, "dedicated", result.Strategy)
+			assert.Len(t, pub.events, 2)
+			assert.GreaterOrEqual(t, logger.warnCalls, 1)
+		})
+	}
+}
+
+// A resumed realm that cannot be converged fails the attempt without
+// tearing it down (it may hold users) and without importing anyone.
+func TestConvert_ResumeConvergeFailure(t *testing.T) {
+	svc, kc, realms, _, _ := newProvisioningTestService(t)
+	tenantID := uuid.New()
+	seedSharedRealm(realms, tenantID)
+	stubConvertKeycloak(kc)
+	kc.CreateRealmFromTemplateFn = func(ctx context.Context, realmName, v string) error {
+		return domain.NewError(domain.ErrRealmAlreadyDedicated, "realm already exists")
+	}
+	kc.ConvergeRealmFn = func(ctx context.Context, realmName string) error { return errors.New("keycloak down") }
+	kc.DeleteRealmIfExistsFn = func(ctx context.Context, realmName string) error {
+		t.Errorf("must not tear down %s", realmName)
+		return nil
+	}
+	kc.MigrateUserFn = func(ctx context.Context, src, dst string, uid uuid.UUID) (bool, error) {
+		t.Error("must not migrate into an unconverged realm")
+		return false, nil
+	}
+	_, err := svc.Convert(context.Background(), "conv-key-resume-fail", tenantID, service.ConvertRequest{Plan: "pro"})
+	var de *domain.Error
+	require.ErrorAs(t, err, &de)
+	assert.Equal(t, domain.ErrConversionFailed, de.Code)
 }

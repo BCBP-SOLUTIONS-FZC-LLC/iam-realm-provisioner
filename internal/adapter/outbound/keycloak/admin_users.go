@@ -3,7 +3,9 @@ package keycloak
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/Nerzal/gocloak/v13"
@@ -98,7 +100,8 @@ func splitName(full string) (first, last string) {
 	return full, ""
 }
 
-// CreateTrialUser creates a user in the shared trial realm (RP-1, RP-INV-2).
+// CreateTrialUser creates a user in the shared trial realm, Config.SharedRealm
+// (RP-1, RP-INV-2).
 func (a *Admin) CreateTrialUser(ctx context.Context, req port.CreateUserRequest) (userID uuid.UUID, err error) {
 	if len(req.RequiredActions) == 0 {
 		req.RequiredActions = []string{"VERIFY_EMAIL"}
@@ -118,7 +121,7 @@ func (a *Admin) CreateTrialUser(ctx context.Context, req port.CreateUserRequest)
 	if err != nil {
 		return uuid.Nil, wrapErr("create_trial_user: token", err)
 	}
-	id, err := a.client.CreateUser(ctx, tok, "trial", user)
+	id, err := a.client.CreateUser(ctx, tok, a.cfg.SharedRealm, user)
 	if err != nil {
 		return uuid.Nil, wrapCreateUserErr("create_trial_user", req.Email, err)
 	}
@@ -133,7 +136,7 @@ func (a *Admin) CreateTrialUser(ctx context.Context, req port.CreateUserRequest)
 // cost the "back to application" button, never the email itself.
 func (a *Admin) sendVerifyEmail(ctx context.Context, tok, id string, link *port.ActionLink) {
 	if link != nil {
-		err := a.client.SendVerifyEmail(ctx, tok, id, "trial", gocloak.SendVerificationMailParams{
+		err := a.client.SendVerifyEmail(ctx, tok, id, a.cfg.SharedRealm, gocloak.SendVerificationMailParams{
 			ClientID: gocloak.StringP(link.ClientID), RedirectURI: gocloak.StringP(link.RedirectURI),
 		})
 		if err == nil {
@@ -141,7 +144,7 @@ func (a *Admin) sendVerifyEmail(ctx context.Context, tok, id string, link *port.
 		}
 		a.log.Warn("send verify email with link failed, retrying without it", map[string]any{"error": err.Error(), "user_id": id})
 	}
-	if err := a.client.SendVerifyEmail(ctx, tok, id, "trial"); err != nil {
+	if err := a.client.SendVerifyEmail(ctx, tok, id, a.cfg.SharedRealm); err != nil {
 		a.log.Warn("send verify email failed", map[string]any{"error": err.Error(), "user_id": id})
 	}
 }
@@ -240,29 +243,59 @@ func (a *Admin) FindUserByEmail(ctx context.Context, realmName, email string) (e
 	return existing, nil
 }
 
-// MigrateUser recreates a trial user in the dedicated realm, preserving
-// sub, copying TOTP, and flagging WEBAUTHN_REGISTER when the source held a
-// WebAuthn credential (WebAuthn cannot migrate across realms, §8.3).
+// MigrateUser moves a user from sourceRealm to targetRealm, preserving
+// sub, email, name, attributes and required actions (§8.3, RP-3 and
+// RP-4's way back).
+//
+// Credentials do not move (HLD v1.59 gap G-2): the Admin API never returns
+// a credential's secret (password hash, TOTP seed), and WebAuthn keys are
+// bound to the source realm's relying party. The migrated user therefore
+// gets UPDATE_PASSWORD, plus CONFIGURE_TOTP when they had an authenticator
+// app and webauthn-register when they had a passkey, and sets them up
+// again in the target realm (the caller emails the welcome link).
+// webauthnReenrollRequired reports the passkey case.
+//
+// Keycloak's user id is a global primary key across realms (an import of
+// an id that still exists in another realm 409s, confirmed empirically),
+// so the source user must be deleted before the import. If the import then
+// fails, the source user is restored (same id, no credentials), so a failed
+// conversion never loses a user: a retry finds them in the source realm
+// again. A lost import response is detected by reading the target back.
 func (a *Admin) MigrateUser(ctx context.Context, sourceRealm, targetRealm string, keycloakUserID uuid.UUID) (webauthnReenrollRequired bool, err error) {
 	ctx, done := a.begin(ctx, "migrate_user")
 	defer func() { done(err) }()
 
 	tok, err := a.token(ctx)
 	if err != nil {
-		return false, wrapErr("migrate_user: token", err)
+		return false, errors.Join(wrapErr("migrate_user: token", err), port.ErrTargetUntouched)
 	}
 	src, err := a.client.GetUserByID(ctx, tok, sourceRealm, keycloakUserID.String())
 	if err != nil {
-		return false, wrapErr("migrate_user: get_user", err)
+		return false, errors.Join(wrapErr("migrate_user: get_user", err), port.ErrTargetUntouched)
 	}
 	creds, err := a.client.GetCredentials(ctx, tok, sourceRealm, keycloakUserID.String())
 	if err != nil {
-		return false, wrapErr("migrate_user: get_credentials", err)
+		return false, errors.Join(wrapErr("migrate_user: get_credentials", err), port.ErrTargetUntouched)
+	}
+	// GetUserByID carries no role mappings, and an import without them
+	// would drop requires-mfa — which the MFA browser flow now depends on.
+	// requires-mfa is the only realm role this service manages; it exists
+	// in every realm it owns (initRealm), so it is the only one carried.
+	holdsMFA, err := a.hasRealmRole(ctx, tok, sourceRealm, keycloakUserID)
+	if err != nil {
+		return false, errors.Join(wrapErr("migrate_user: get_roles", err), port.ErrTargetUntouched)
 	}
 
-	target := *src
-	target.ID = gocloak.StringP(keycloakUserID.String()) // preserve sub
-	var totp *gocloak.CredentialRepresentation
+	var actions []string
+	if src.RequiredActions != nil {
+		actions = append(actions, *src.RequiredActions...)
+	}
+	addAction := func(a string) {
+		if !slices.Contains(actions, a) {
+			actions = append(actions, a)
+		}
+	}
+	addAction("UPDATE_PASSWORD")
 	webauthnReenroll := false
 	for _, c := range creds {
 		if c.Type == nil {
@@ -270,62 +303,65 @@ func (a *Admin) MigrateUser(ctx context.Context, sourceRealm, targetRealm string
 		}
 		switch *c.Type {
 		case "otp":
-			totp = c
+			addAction("CONFIGURE_TOTP")
 		case "webauthn", "webauthn-passwordless":
 			webauthnReenroll = true
+			addAction("webauthn-register")
 		}
 	}
-	if totp != nil {
-		target.Credentials = &[]gocloak.CredentialRepresentation{*totp}
-	} else {
-		target.Credentials = nil
+	var roles *[]string
+	if holdsMFA {
+		roles = &[]string{RequiresMFARoleName}
 	}
-	if webauthnReenroll {
-		var actions []string
-		if target.RequiredActions != nil {
-			actions = append(actions, *target.RequiredActions...)
-		}
-		actions = append(actions, "webauthn-register")
-		target.RequiredActions = &actions
-	}
+	target := *src
+	target.ID = gocloak.StringP(keycloakUserID.String()) // sub
+	target.Credentials = nil
+	target.RequiredActions = &actions
+	target.RealmRoles = roles
 
-	// Keycloak's user id is a global primary key shared across every
-	// realm in the deployment, not scoped per-realm (confirmed
-	// empirically: importing a user with an id that still exists in
-	// ANOTHER realm 409s with "Duplicate resource error", even into a
-	// brand-new target realm). The source user must therefore be deleted
-	// BEFORE the target is created with the same id — safe here because
-	// §8.3's caller force-logs-out the shared-realm session for this user
-	// as part of the same conversion flow, and a mid-flight failure after
-	// this delete is recovered by the caller's compensating teardown +
-	// idempotent retry (§9.3): a retry's GetUserByID on the now-absent
-	// source will fail fast rather than silently re-reading stale data.
-	//
-	// The standard POST /admin/realms/{realm}/users endpoint does NOT
-	// honor a caller-supplied id — Keycloak always server-generates one
-	// (also confirmed empirically). sub preservation (RP-INV-2/§8.3)
-	// instead requires the partialImport endpoint, which Keycloak
-	// documents as import/restore tooling and DOES accept an explicit id.
-	// gocloak v13 has no wrapper for it, so this uses its resty escape
-	// hatch directly.
-	//
-	// isNotFound-tolerant like every sibling delete in this file
-	// (DeleteUser, HardDeleteUsersInRealm, RevokeUserSessions,
-	// ForceLogoutRealm) — required here specifically because
-	// retryTransport can transparently retry this exact DELETE: if the
-	// first attempt actually succeeded at Keycloak but its response was
-	// lost (timeout/5xx), the retry lands on an already-deleted user and
-	// gets a 404. Treating that as fatal would abort MigrateUser after
-	// the source user is already gone and never created in the target —
-	// silent, permanent data loss. A genuine 404 (the user never existed)
-	// is equally safe to tolerate: it only means the user is already
-	// absent from the source, which is exactly the state this delete is
-	// trying to reach before creating them in the target.
-	if err := a.client.DeleteUser(ctx, tok, sourceRealm, keycloakUserID.String()); err != nil && !isNotFound(err) {
-		return false, wrapErr("migrate_user: delete_source", err)
+	// A restored user has lost their credentials too (the delete took
+	// them), so they need the same set-up actions as a migrated one.
+	restore := target
+
+	// From the delete on, a cancelled caller (a request deadline) must not
+	// stop half-way and leave the user in neither realm: the delete, the
+	// import and its recovery run on a context detached from the caller,
+	// bounded on its own.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+
+	// Sign the user out of sourceRealm first (G-3: only this user, never
+	// the whole realm). Best-effort: the delete below ends their sessions
+	// anyway. Done here, right before the delete, so a migration that fails
+	// earlier does not sign anyone out.
+	if err := a.client.LogoutAllSessions(ctx, tok, sourceRealm, keycloakUserID.String()); err != nil && !isNotFound(err) {
+		a.log.Warn("migrate user: revoke source sessions failed (non-fatal, the delete ends them)", map[string]any{"user_id": keycloakUserID.String(), "realm": sourceRealm, "error": err.Error()})
 	}
-	if err := a.partialImportUser(ctx, tok, targetRealm, target); err != nil {
-		return false, wrapErr("migrate_user: partial_import", err)
+	// isNotFound-tolerant like the sibling deletes in this file: the retry
+	// transport can replay a DELETE whose first attempt succeeded but whose
+	// response was lost, and that replay 404s.
+	if err := a.client.DeleteUser(ctx, tok, sourceRealm, keycloakUserID.String()); err != nil && !isNotFound(err) {
+		// No import was attempted, so the target holds nothing of this user.
+		return false, errors.Join(wrapErr("migrate_user: delete_source", err), port.ErrTargetUntouched)
+	}
+	if importErr := a.partialImportUser(ctx, tok, targetRealm, target); importErr != nil {
+		// The recovery gets a fresh budget of its own: a slow, retried import
+		// can use up the first one, and the user is now in neither realm
+		// until the read-back or the restore lands.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+		defer cancel()
+		if _, getErr := a.client.GetUserByID(ctx, tok, targetRealm, keycloakUserID.String()); getErr == nil {
+			// The import landed; only its response was lost.
+			return webauthnReenroll, nil
+		}
+		if restoreErr := a.partialImportUser(ctx, tok, sourceRealm, restore); restoreErr != nil {
+			a.log.Error("migrate user: import failed and the source user could not be restored", map[string]any{
+				"user_id": keycloakUserID.String(), "source_realm": sourceRealm, "target_realm": targetRealm,
+				"import_error": importErr.Error(), "restore_error": restoreErr.Error(),
+			})
+			return false, wrapErr("migrate_user: partial_import (source restore also failed)", importErr)
+		}
+		return false, errors.Join(wrapErr("migrate_user: partial_import (source user restored)", importErr), port.ErrSourceUserRestored, port.ErrTargetUntouched)
 	}
 	return webauthnReenroll, nil
 }
@@ -370,10 +406,29 @@ func (a *Admin) partialImportUser(ctx context.Context, tok, realm string, user g
 // usersByTenantAttribute lists every user in realmName carrying tenant_id
 // == tenantID (used for shared-trial suspend/expiry/hard-delete — never
 // touches the shared realm itself, RP-INV-2/§8.12).
+//
+// Paged: Keycloak's users endpoint returns at most `max` users (100 when
+// unset), so a single call silently missed every user past the first
+// page — a conversion moved only 100 of a larger tenant's users.
 func (a *Admin) usersByTenantAttribute(ctx context.Context, tok, realmName string, tenantID uuid.UUID) ([]*gocloak.User, error) {
 	q := fmt.Sprintf("tenant_id:%s", tenantID.String())
-	return a.client.GetUsers(ctx, tok, realmName, gocloak.GetUsersParams{Q: &q})
+	var all []*gocloak.User
+	for first := 0; ; first += usersPageSize {
+		page, err := a.client.GetUsers(ctx, tok, realmName, gocloak.GetUsersParams{
+			Q: &q, First: gocloak.IntP(first), Max: gocloak.IntP(usersPageSize),
+		})
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, page...)
+		if len(page) < usersPageSize {
+			return all, nil
+		}
+	}
 }
+
+// usersPageSize is the page size for usersByTenantAttribute.
+const usersPageSize = 100
 
 // ListUsersByTenant returns the Keycloak user IDs carrying tenant_id
 // (§8.3 — enumerates trial users to migrate at conversion).
@@ -514,31 +569,6 @@ func (a *Admin) RevokeUserSessions(ctx context.Context, realmName string, keyclo
 	}
 	if err := a.client.LogoutAllSessions(ctx, tok, realmName, keycloakUserID.String()); err != nil && !isNotFound(err) {
 		return wrapErr("revoke_sessions", err)
-	}
-	return nil
-}
-
-// ForceLogoutRealm terminates every active session in realmName (§8.3
-// conversion — force-logout shared-realm sessions).
-func (a *Admin) ForceLogoutRealm(ctx context.Context, realmName string) (err error) {
-	ctx, done := a.begin(ctx, "force_logout_realm")
-	defer func() { done(err) }()
-
-	tok, err := a.token(ctx)
-	if err != nil {
-		return wrapErr("force_logout_realm: token", err)
-	}
-	users, err := a.client.GetUsers(ctx, tok, realmName, gocloak.GetUsersParams{})
-	if err != nil {
-		return wrapErr("force_logout_realm: list_users", err)
-	}
-	for _, u := range users {
-		if u.ID == nil {
-			continue
-		}
-		if err := a.client.LogoutAllSessions(ctx, tok, realmName, *u.ID); err != nil && !isNotFound(err) {
-			return wrapErr("force_logout_realm: logout", err)
-		}
 	}
 	return nil
 }

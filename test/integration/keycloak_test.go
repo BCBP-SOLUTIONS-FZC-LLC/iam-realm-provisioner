@@ -3,7 +3,7 @@
 // Package integration_test exercises the gocloak-backed KeycloakAdmin
 // adapter (RP-INV-1) against a real Keycloak testcontainer — §14.2's
 // "Keycloak testcontainer" requirement: real realm clone, user create w/
-// sub preservation, TOTP copy, requires-mfa role assign/revoke, realm
+// sub preservation (no credential copy), requires-mfa role assign/revoke, realm
 // disable/enable.
 //
 // Requires Docker on the runner. Tag: integration.

@@ -62,9 +62,13 @@ type ProvisioningService struct {
 
 	// convertTimeout bounds one detached RP-3 conversion (Convert).
 	convertTimeout time.Duration
-	// inflight tracks detached conversions so shutdown can wait for them
-	// (Drain) before the pools close.
+	// inflight tracks detached work (conversions, post-commit emails) so
+	// shutdown can wait for it (Drain) before the pools close. Started only
+	// through track, which refuses once Drain has begun: a WaitGroup must
+	// not be Added to at zero while Wait runs.
 	inflight sync.WaitGroup
+	trackMu  sync.Mutex
+	draining bool
 
 	// webBaseURL and webClientID build the link at the end of the verify and
 	// invitation emails (WithWebEntry). Empty webBaseURL = no link.
@@ -146,6 +150,9 @@ func (s *ProvisioningService) WithShardLoads(l port.ShardLoads) *ProvisioningSer
 // after which a retry resumes it (every step is a Keycloak-effect-first
 // reconcile).
 func (s *ProvisioningService) Drain(ctx context.Context) error {
+	s.trackMu.Lock()
+	s.draining = true
+	s.trackMu.Unlock()
 	done := make(chan struct{})
 	go func() { s.inflight.Wait(); close(done) }()
 	select {
@@ -172,6 +179,88 @@ func (s *ProvisioningService) workspaceLink(slug string) *port.ActionLink {
 		return nil
 	}
 	return &port.ActionLink{ClientID: s.webClientID, RedirectURI: s.webBaseURL + "/t/" + url.PathEscape(slug) + "/"}
+}
+
+// MigratedUserLifespan is how long the welcome link emailed to a user moved
+// between realms stays valid (same as an invitation: they cannot sign in
+// without it, or "Forgot password").
+const MigratedUserLifespan = InvitationLifespan
+
+// migratedUserEmailTimeout bounds the post-commit welcome-email loop.
+const migratedUserEmailTimeout = 2 * time.Minute
+
+// emailMigratedUsers sends every user of tenantID in realm the "finish
+// setting up your workspace" email after RP-3 or RP-4 moved them there
+// (HLD §8.10.2 Conversion UX, gap G-2): their password could not move, so
+// the link sets a new one (UPDATE_PASSWORD), then Keycloak runs the user's
+// other required actions (CONFIGURE_TOTP / webauthn-register). It lists
+// the realm rather than the users this attempt moved, so users moved by an
+// earlier attempt that failed before committing are emailed too.
+// Best-effort and after the commit: a failure is logged (the user can still
+// use "Forgot password"), never fails the operation.
+func (s *ProvisioningService) emailMigratedUsers(ctx context.Context, op, realm string, tenantID uuid.UUID, slug string) {
+	// Detached from the caller's deadline (RP-4 runs on the 30s request
+	// context): the commit has landed, so the emails are owed regardless.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), migratedUserEmailTimeout)
+	defer cancel()
+	users, err := s.keycloak.ListUsersByTenant(ctx, realm, tenantID)
+	if err != nil {
+		s.log.WarnContext(ctx, op+": list migrated users for the welcome email failed (non-fatal)", "tenant_id", tenantID, "realm", realm, "error", err.Error())
+		return
+	}
+	failed := 0
+	for _, uid := range users {
+		if err := s.keycloak.SendActionsEmail(ctx, realm, uid, []string{"UPDATE_PASSWORD"}, MigratedUserLifespan, s.workspaceLink(slug)); err != nil {
+			failed++
+			s.log.WarnContext(ctx, op+": welcome email failed (non-fatal, the user can use Forgot password)", "tenant_id", tenantID, "realm", realm, "keycloak_user_id", uid, "error", err.Error())
+		}
+	}
+	s.log.InfoContext(ctx, op+": welcome emails sent", "tenant_id", tenantID, "realm", realm, "users", len(users), "failed", failed)
+}
+
+// emailMigratedUsersAsync runs emailMigratedUsers in the background, after
+// the operation's result is recorded, so neither the response nor the
+// idempotency ledger waits on SMTP (an RP-4 revert of a large tenant
+// would otherwise outlive its 30s request deadline after committing).
+// Tracked by inflight, so Drain waits for it at shutdown.
+//
+// Once shutdown has begun the emails are sent in the caller instead (the
+// pod is going away; a goroutine would be cut off unseen).
+func (s *ProvisioningService) emailMigratedUsersAsync(ctx context.Context, op, realm string, tenantID uuid.UUID, slug string) {
+	if !s.track() {
+		s.emailMigratedUsers(ctx, op, realm, tenantID, slug)
+		return
+	}
+	go func() {
+		defer s.inflight.Done()
+		s.emailMigratedUsers(ctx, op, realm, tenantID, slug)
+	}()
+}
+
+// track adds one to inflight unless Drain has begun, and reports whether
+// it did. The caller then owns one inflight.Done.
+func (s *ProvisioningService) track() bool {
+	s.trackMu.Lock()
+	defer s.trackMu.Unlock()
+	if s.draining {
+		return false
+	}
+	s.inflight.Add(1)
+	return true
+}
+
+// emailRestoredUser tells a user whom a failed MigrateUser restored to
+// realm (without their password — the delete took it) to set a new one.
+// Best-effort; any other MigrateUser error left the user untouched.
+func (s *ProvisioningService) emailRestoredUser(ctx context.Context, op, realm string, uid uuid.UUID, slug string, migrateErr error) {
+	if !errors.Is(migrateErr, port.ErrSourceUserRestored) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), migratedUserEmailTimeout)
+	defer cancel()
+	if err := s.keycloak.SendActionsEmail(ctx, realm, uid, []string{"UPDATE_PASSWORD"}, MigratedUserLifespan, s.workspaceLink(slug)); err != nil {
+		s.log.WarnContext(ctx, op+": email to restored user failed (non-fatal, the user can use Forgot password)", "realm", realm, "keycloak_user_id", uid, "error", err.Error())
+	}
 }
 
 // WithLogger attaches a logger and returns s for chaining.
@@ -809,9 +898,13 @@ func (s *ProvisioningService) Convert(ctx context.Context, idempotencyKey string
 		return replayOrConflict[ConvertResult](existing, "convert")
 	}
 
+	if !s.track() {
+		s.failIdempotency(ctx, idempotencyKey)
+		return nil, domain.NewError(domain.ErrOperationInProgress, "server is shutting down; retry with the same Idempotency-Key").
+			WithDetails(map[string]any{"tenant_id": tenantID})
+	}
 	runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.convertTimeout)
 	done := make(chan convertOutcome, 1)
-	s.inflight.Add(1)
 	go func() {
 		defer s.inflight.Done()
 		defer cancel()
@@ -885,9 +978,12 @@ func (s *ProvisioningService) convertClaimed(ctx context.Context, idempotencyKey
 	// creating it in the target, so once this is true, realmName holds
 	// users that no longer exist anywhere else — deleting the realm at
 	// that point would destroy them permanently, not just roll back this
-	// attempt. It is set once, either because CreateRealmFromTemplate's
-	// conflict proves an earlier attempt already migrated users into this
-	// same realm (see below), or because this attempt migrates one itself.
+	// attempt. It is set when CreateRealmFromTemplate's conflict proves an
+	// earlier attempt may already have migrated users into this same realm
+	// (see below), and after each user this attempt moves. In the loop a
+	// MigrateUser failure tears the realm down only while this is false and
+	// the failure left the target untouched (port.ErrTargetUntouched): any
+	// other failure may have left the user only in realmName.
 	realmMayHaveMigratedUsers := false
 
 	if err := s.keycloak.CreateRealmFromTemplate(ctx, realmName, "v1"); err != nil {
@@ -907,6 +1003,14 @@ func (s *ProvisioningService) convertClaimed(ctx context.Context, idempotencyKey
 		// so resuming here must treat the realm as unsafe to delete too.
 		realmMayHaveMigratedUsers = true
 		s.log.WarnContext(ctx, "convert: target realm already exists, resuming a prior partial attempt", "tenant_id", tenantID, "realm", realmName)
+		// The earlier attempt may have stopped before the realm was fully
+		// set up (user profile, MFA flow, SMTP, tender-web's URIs); finish
+		// that before importing anyone, or tenant_id would be dropped on
+		// import. Never torn down on failure (it may hold users).
+		if err := s.keycloak.ConvergeRealm(ctx, realmName); err != nil {
+			s.failIdempotency(ctx, idempotencyKey)
+			return nil, domain.NewError(domain.ErrConversionFailed, "converge resumed realm failed").WithDetails(map[string]any{"error": err.Error()})
+		}
 	}
 	clients, err := s.keycloak.RegisterOIDCClients(ctx, realmName, slug)
 	if err != nil {
@@ -943,19 +1047,28 @@ func (s *ProvisioningService) convertClaimed(ctx context.Context, idempotencyKey
 		return nil, domain.NewError(domain.ErrConversionFailed, "list trial users failed").WithDetails(map[string]any{"error": err.Error()})
 	}
 
+	// G-3 (HLD v1.59 §17.2): only this tenant's shared-realm sessions end.
+	// The shared realm holds every trial tenant, so there is no realm-wide
+	// logout: MigrateUser signs each user out just before deleting them
+	// from the shared realm (the delete ends their sessions too), so their
+	// next request lands on the dedicated realm.
 	webauthnReenroll := 0
 	for _, uid := range sourceUsers {
 		reenroll, err := s.keycloak.MigrateUser(ctx, current.RealmName, realmName, uid)
 		if err != nil {
-			// Leave the partially-populated realm in place instead of
-			// tearing it down whenever realmMayHaveMigratedUsers; a retry
-			// with the same Idempotency-Key hits the ErrRealmAlreadyDedicated
-			// branch above, resumes against it, and a fresh
-			// ListUsersByTenant naturally picks up only whatever remains
-			// in the shared realm.
-			if !realmMayHaveMigratedUsers {
+			s.emailRestoredUser(ctx, "convert", current.RealmName, uid, slug, err)
+			if !realmMayHaveMigratedUsers && errors.Is(err, port.ErrTargetUntouched) {
+				// No user has reached realmName yet (this one failed before
+				// its import, or was restored): tear it down, so a conversion
+				// that is never retried leaves no orphan realm.
 				s.bestEffortDeleteRealm(ctx, realmName)
 			}
+			// Otherwise keep the realm: an earlier user is in it, or this
+			// failure came after the source delete, so the user may exist
+			// only in realmName and a teardown would destroy them. A retry
+			// with the same Idempotency-Key hits the ErrRealmAlreadyDedicated
+			// branch, resumes against it, and a fresh ListUsersByTenant picks
+			// up only whatever remains in the shared realm.
 			s.failIdempotency(ctx, idempotencyKey)
 			return nil, domain.NewError(domain.ErrConversionFailed, "migrate user failed").WithDetails(map[string]any{"error": err.Error(), "keycloak_user_id": uid})
 		}
@@ -965,10 +1078,6 @@ func (s *ProvisioningService) convertClaimed(ctx context.Context, idempotencyKey
 		}
 	}
 	metrics.UsersMigratedTotal.Add(float64(len(sourceUsers)))
-
-	if err := s.keycloak.ForceLogoutRealm(ctx, current.RealmName); err != nil {
-		s.log.WarnContext(ctx, "convert: force_logout_realm failed (non-fatal, sessions expire naturally)", "tenant_id", tenantID, "error", err.Error())
-	}
 
 	result := &ConvertResult{
 		TenantID: tenantID, Realm: realmName, Strategy: string(domain.RealmStrategyDedicated),
@@ -1061,17 +1170,15 @@ func (s *ProvisioningService) convertClaimed(ctx context.Context, idempotencyKey
 	// (best-effort; a failure here leaves a harmless cleanup item, not an
 	// inconsistency, since the committed row already points at the new
 	// client). Synchronous, adding one Keycloak round-trip to this
-	// response — deliberately, mirroring ForceLogoutRealm's identical
-	// non-fatal-but-synchronous shape earlier in this same method, so a
-	// completed HTTP response always reflects every best-effort side
-	// effect this call attempted, not just the ones an async worker
-	// happened to get to first.
+	// response — deliberately, so a completed HTTP response always reflects
+	// this best-effort cleanup having been attempted, not just queued.
 	s.bestEffortDeleteServiceAccountClient(ctx, oldRealmName, oldClientID)
 
 	body := marshalIdempotencyResult(ctx, s.log, "convert", result)
 	if err := s.idempotency.Complete(ctx, idempotencyKey, body); err != nil {
 		s.log.WarnContext(ctx, "convert: idempotency complete failed", "tenant_id", tenantID, "error", err.Error())
 	}
+	s.emailMigratedUsersAsync(ctx, "convert", realmName, tenantID, slug)
 	return result, nil
 }
 
@@ -1214,6 +1321,10 @@ func (s *ProvisioningService) RevertConversion(ctx context.Context, idempotencyK
 	}
 
 	dedicatedRealm := current.RealmName
+	revertSlug := ""
+	if current.TenantSlug != nil {
+		revertSlug = *current.TenantSlug
+	}
 	sourceUsers, err := s.keycloak.ListUsersByTenant(ctx, dedicatedRealm, tenantID)
 	if err != nil {
 		var de *domain.Error
@@ -1234,6 +1345,7 @@ func (s *ProvisioningService) RevertConversion(ctx context.Context, idempotencyK
 	} else {
 		for _, uid := range sourceUsers {
 			if _, err := s.keycloak.MigrateUser(ctx, dedicatedRealm, s.sharedRealm, uid); err != nil {
+				s.emailRestoredUser(ctx, "revert_conversion", dedicatedRealm, uid, revertSlug, err)
 				s.failIdempotency(ctx, idempotencyKey)
 				return nil, domain.NewError(domain.ErrConversionFailed, "migrate user back to shared realm failed").WithDetails(map[string]any{"error": err.Error(), "keycloak_user_id": uid})
 			}
@@ -1292,6 +1404,7 @@ func (s *ProvisioningService) RevertConversion(ctx context.Context, idempotencyK
 	if err := s.idempotency.Complete(ctx, idempotencyKey, body); err != nil {
 		s.log.WarnContext(ctx, "revert_conversion: idempotency complete failed", "tenant_id", tenantID, "error", err.Error())
 	}
+	s.emailMigratedUsersAsync(ctx, "revert_conversion", s.sharedRealm, tenantID, revertSlug)
 	return result, nil
 }
 

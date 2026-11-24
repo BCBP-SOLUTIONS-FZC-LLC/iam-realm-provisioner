@@ -14,11 +14,11 @@ import (
 )
 
 // TestKeycloakAdmin_TenantScopedUserOps batches DisableUsersInRealm,
-// EnableUsersInRealm, HardDeleteUsersInRealm, ForceLogoutRealm, and
+// EnableUsersInRealm, HardDeleteUsersInRealm, RevokeUserSessions, and
 // ResetMFA's credential-bearing branches against one shared-style realm
 // holding two tenants' users, asserting every tenant-scoped op only ever
 // touches its own tenant's users (RP-INV-2 — never the whole realm) and
-// that ForceLogoutRealm tolerates users with no active session.
+// that RevokeUserSessions tolerates a user with no active session.
 func TestKeycloakAdmin_TenantScopedUserOps(t *testing.T) {
 	t.Parallel()
 	admin, baseURL := setupKeycloakWithURL(t)
@@ -69,7 +69,7 @@ func TestKeycloakAdmin_TenantScopedUserOps(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, has)
 
-	require.NoError(t, admin.ForceLogoutRealm(ctx, realmName), "no active sessions in this realm — must be a no-op success")
+	require.NoError(t, admin.RevokeUserSessions(ctx, realmName, userA1), "no active session for this user — must be a no-op success")
 
 	// ResetMFA's credential-bearing branches (RP-9): a user actually holding
 	// OTP + WebAuthn credentials must have both deleted, and CONFIGURE_TOTP

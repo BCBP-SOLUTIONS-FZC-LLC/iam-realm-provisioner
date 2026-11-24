@@ -288,6 +288,16 @@ func main() {
 	if err != nil {
 		panic(fmt.Sprintf("web client config: %v", err))
 	}
+	// SMTP relay and themes for every realm (HLD G-5). Unset = unmanaged:
+	// in AWS, SMTP_* (SES) is set at deploy time; until then Keycloak sends
+	// no email (verify, invitation, password reset, conversion welcome).
+	realmCfg, err := keycloakadapter.RealmConfigFromEnv()
+	if err != nil {
+		panic(fmt.Sprintf("realm config: %v", err))
+	}
+	if realmCfg.SMTP == nil {
+		log.Warn("SMTP_HOST is not set: realms keep whatever SMTP they have, and without one Keycloak sends no email (verify, invitation, password reset, conversion welcome)", nil)
+	}
 	keycloakAdmin := keycloakadapter.New(keycloakadapter.Config{
 		BaseURL:        mustEnv("KEYCLOAK_BASE_URL", appEnv),
 		AdminRealm:     envOr("KEYCLOAK_ADMIN_REALM", "master"),
@@ -296,6 +306,8 @@ func main() {
 		RateLimitRPS:   envInt("KEYCLOAK_RATE_LIMIT_RPS", 20),
 		Timeout:        envDuration("KEYCLOAK_TIMEOUT_MS", 8*time.Second),
 		Web:            webClient,
+		Realm:          realmCfg,
+		SharedRealm:    envOr("SHARED_TRIAL_REALM", "trial"),
 	}, log)
 
 	openbaoClient := openbao.New(openbao.Config{
