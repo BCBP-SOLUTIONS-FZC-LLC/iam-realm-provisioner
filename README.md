@@ -675,6 +675,11 @@ Coverage is measured over `./cmd/...`, `./internal/...`, `./pkg/...` (`COVER_PKG
 | `KEYCLOAK_RATE_LIMIT_RPS` | `20` | `20` | Client-side token-bucket limiter; `Wait()` blocks rather than rejecting |
 | `KEYCLOAK_TIMEOUT_MS` | `8s` (as written in `.env-example`) | `8000` | Per-operation timeout budget |
 | `SHARED_TRIAL_REALM` | `trial` | `trial` | Shared trial realm name |
+| `WEB_APP_BASE_URL` / `WEB_APP_EXTRA_BASE_URLS` / `WEB_CLIENT_ID` | `https://app.bcbpsolutions.com` / — / `tender-web` | same (dev: `https://app.dev.bcbpsolutions.com`) | `tender-web`'s redirect/post-logout URIs (`<base>/*`) and the email links (`<base>/t/<slug>/`). Read by the server and the `realm-converge` job; an invalid value fails their startup |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_STARTTLS` / `SMTP_SSL` | — / `587` / `true` / `false` | — / `587` / `true` / `false` | Every tenant realm's `smtpServer` (SES SMTP relay in AWS, set at deploy time). Unset `SMTP_HOST` = unmanaged + startup WARN: without SMTP, Keycloak sends no verify, invitation, password-reset or conversion-welcome email |
+| `SMTP_FROM` / `SMTP_FROM_DISPLAY_NAME` / `SMTP_REPLY_TO` | — | — | Sender. `SMTP_FROM` is required once `SMTP_HOST` is set |
+| `SMTP_USER` / `SMTP_PASSWORD` | — | — | Relay credentials, set together. `SMTP_PASSWORD` comes from the Secret (`envFromSecretOptional`, synced from OpenBao), never the chart |
+| `KEYCLOAK_LOGIN_THEME` / `KEYCLOAK_EMAIL_THEME` | — | — | Tenant realms' login and email theme names; empty = Keycloak default |
 | `PLATFORM_REALM_NAME` | `platform` | `""` | Operator platform realm name. When set, bootstraps the realm at startup (CD-52 item 2, LLD §12.3); unset (default) skips bootstrap. |
 | `REALM_TEMPLATE_VERSION` | `v1` | `v1` | Active dedicated-realm template version |
 | `BAO_ADDR` | `http://localhost:8210` | — | OpenBao address — Kubernetes auth (pod ServiceAccount token) |
