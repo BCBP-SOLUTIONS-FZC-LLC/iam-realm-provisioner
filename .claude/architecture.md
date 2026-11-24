@@ -15,7 +15,7 @@ iam-realm-provisioner/
 │   │   ├── wiring.go                   # DI helpers factored out of main.go (Glue codec, SNS publisher, runMigrationsAtStartup)
 │   │   ├── inbound_schema.go           # consumedValidator — eventschema.ConsumedByConsumer → sqspipeline.Validator
 │   │   ├── audit_delivery.go           # platform-audit wiring: AUDIT_* config, Enqueuer, outbox Runner (sysPool), legacy-metric Observer
-│   │   ├── platform_realm.go           # startPlatformRealmEnsure — background retry loop ensuring the operator KC realm (CD-52 item 2, LLD §12.3); skipped when PLATFORM_REALM_NAME unset
+│   │   ├── platform_realm.go           # startPlatformRealmEnsure — background retry loop ensuring the operator KC realm (CD-52 item 2, LLD §12.3); skipped when PLATFORM_REALM_NAME unset; converges platform_operator + pci_owner_reviewer roles
 │   │   ├── shared_realm.go             # startSharedRealmEnsure — background retry loop ensuring the shared trial realm (LLD §12.2); started unconditionally from main.go
 │   │   └── exporters.go                # runBusinessExporters — goroutines refreshing the §11.2 DB-state gauges + rls_violations_total
 │   ├── migrate/
@@ -53,7 +53,7 @@ iam-realm-provisioner/
 │   │   │   │                          #   client mint (CreateServiceAccountClient -> sub, created bool, err —
 │   │   │   │                          #   created reports fresh-mint vs resumed, §2.5), ClearServiceAccountKeysCache,
 │   │   │   │                          #   DeleteServiceAccountClientIfExists (idempotent, mirrors DeleteRealmIfExists),
-						#   EnsurePlatformRealm (CD-52 item 2, §12.3 — operator realm bootstrap)
+						#   EnsurePlatformRealm (CD-52 item 2, §12.3 — operator realm bootstrap: platform_operator + pci_owner_reviewer roles)
 │   │   │   ├── repositories.go         # TenantRealmRepository, IdpConfigRepository, IdpValidationRepository, ReconciliationRepository, IdempotencyStore, Inbox, InboxPruner, RetentionPruner
 │   │   │   ├── pending_audit_entry_repository.go # PendingAuditEntryRepository — enqueue-only AL-5 hand-off (Enqueue, EnqueueOnce)
 │   │   │   ├── token_service_client.go # TokenServiceClient — TS-1/TS-3/TS-4 (§2.5)
@@ -90,7 +90,7 @@ iam-realm-provisioner/
 │       │   └── sqspipeline/            # builds the consumers from platform-events: EnvForQueue (eventcfg.LoadSQS), NewConsumer (GlueDecodeCodec + WithDLQForwarding), RequireDLQ, Handler (DLQ route → span → schema validation)
 │       └── outbound/
 │           ├── postgres/               # repository impls + migrations/000000_initial_schema.{up,down}.sql + gauge_repository.go (§11.2 exporters) + inbox_repository.go (platform-events inbox.Store) + migrate.go (MigrateSchema, AdoptAuditOutbox — platform-audit AdoptAsBuilt + ApplySchema) + idempotency_repository.go (lease reclaim, detached Complete/Fail) + retention_repository.go (ledger-prune) + pending_audit_entry_repository.go (AL-5 enqueue over platform-audit's auditoutbox.Enqueuer)
-│           ├── keycloak/               # gocloak-backed KeycloakAdmin impl — RP-INV-1's ONLY implementation + instrumentation.go (OTel spans on gocloak's resty transport) + admin_platform_realm.go (EnsurePlatformRealm, CD-52 item 2, LLD §12.3)
+│           ├── keycloak/               # gocloak-backed KeycloakAdmin impl — RP-INV-1's ONLY implementation + instrumentation.go (OTel spans on gocloak's resty transport) + admin_platform_realm.go (EnsurePlatformRealm, CD-52 item 2, LLD §12.3: converges platform_operator + pci_owner_reviewer roles, realm-wide OTP, short sessions)
 │           ├── eventbus/               # outbox publisher, Glue/Noop/Validating codecs
 │           ├── openbao/                # OpenBao KV v2 + Kubernetes-auth client
 │           ├── orgmembership/          # HTTP client for O&M's I-8 residual-MFA check + I-16 subscription-lapse poll (RP-C3, port.SubscriptionLapseReader)
