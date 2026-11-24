@@ -101,6 +101,7 @@ func TestCreateRealmFromTemplate_Success(t *testing.T) {
 		})
 		userProfileHandlers(mux, realm, false, false)
 		tokenSettingsHandler(mux, realm, nil)
+		newFakeAuthFlows().register(mux, realm)
 	})
 
 	err := a.CreateRealmFromTemplate(context.Background(), realm, "tpl")
@@ -131,6 +132,7 @@ func TestCreateRealmFromTemplate_NeverSetsRealmID(t *testing.T) {
 		})
 		userProfileHandlers(mux, realm, false, false)
 		tokenSettingsHandler(mux, realm, nil)
+		newFakeAuthFlows().register(mux, realm)
 	})
 
 	err := a.CreateRealmFromTemplate(context.Background(), realm, "tpl")
@@ -154,6 +156,8 @@ func TestCreateRealmFromTemplate_LoadTemplateError(t *testing.T) {
 }
 
 func TestCreateRealmFromTemplate_Conflict(t *testing.T) {
+	// The realm exists: reported as a conflict and left untouched (it may
+	// belong to another tenant; RP-3 converges its own on resume).
 	a := newFakeAdmin(t, nil, func(mux *http.ServeMux) {
 		mux.HandleFunc("POST /admin/realms/", func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusConflict, `{"errorMessage":"already exists"}`)
@@ -164,6 +168,27 @@ func TestCreateRealmFromTemplate_Conflict(t *testing.T) {
 	var derr *domain.Error
 	require.ErrorAs(t, err, &derr)
 	require.Equal(t, domain.ErrRealmAlreadyDedicated, derr.Code)
+}
+
+// A freshly created realm whose initialization fails is removed, so the
+// retry creates it again instead of finding it half-initialized.
+func TestCreateRealmFromTemplate_FreshInitFailureDeletesRealm(t *testing.T) {
+	deleted := false
+	a := newFakeAdmin(t, []tokenResponse{okTokenResponse(), okTokenResponse()}, func(mux *http.ServeMux) {
+		mux.HandleFunc("POST /admin/realms/", func(w http.ResponseWriter, r *http.Request) {
+			writeLocation(w, "acme")
+			writeJSON(w, http.StatusCreated, `{}`)
+		})
+		mux.HandleFunc("POST "+realmPath("acme", "roles"), func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusInternalServerError, `{}`)
+		})
+		mux.HandleFunc("DELETE "+realmPath("acme"), func(w http.ResponseWriter, r *http.Request) {
+			deleted = true
+			w.WriteHeader(http.StatusNoContent)
+		})
+	})
+	require.Error(t, a.CreateRealmFromTemplate(context.Background(), "acme", "tpl"))
+	require.True(t, deleted)
 }
 
 func TestCreateRealmFromTemplate_CreateRealmGenericError(t *testing.T) {
@@ -220,6 +245,7 @@ func TestCreateRealmFromTemplate_RoleAlreadyExistsIsIgnored(t *testing.T) {
 		})
 		userProfileHandlers(mux, realm, false, false)
 		tokenSettingsHandler(mux, realm, nil)
+		newFakeAuthFlows().register(mux, realm)
 	})
 	err := a.CreateRealmFromTemplate(context.Background(), realm, "tpl")
 	require.NoError(t, err)
@@ -331,6 +357,7 @@ func TestApplyUserProfile_Success(t *testing.T) {
 	a := newFakeAdmin(t, nil, func(mux *http.ServeMux) {
 		userProfileHandlers(mux, realm, false, false)
 		tokenSettingsHandler(mux, realm, nil)
+		newFakeAuthFlows().register(mux, realm)
 	})
 	tok, err := a.token(context.Background())
 	require.NoError(t, err)

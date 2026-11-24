@@ -47,6 +47,15 @@ type Config struct {
 	// created as-is, with no redirect URI at all (tests, local dev);
 	// EnsureSharedRealm refuses to run without it.
 	Web WebClientConfig
+	// Realm is the environment-specific realm settings (SMTP relay,
+	// themes) applied to every realm this service creates or converges.
+	// Zero value = left unmanaged (tests, local dev, an environment whose
+	// SES relay is not set up yet).
+	Realm RealmConfig
+	// SharedRealm is the shared trial realm's name (SHARED_TRIAL_REALM,
+	// default "trial"): where CreateTrialUser creates users and sends the
+	// verify email from.
+	SharedRealm string
 }
 
 // Admin implements port.KeycloakAdmin.
@@ -67,6 +76,9 @@ func New(cfg Config, log port.Logger) *Admin {
 	}
 	if cfg.RateLimitRPS == 0 {
 		cfg.RateLimitRPS = 20
+	}
+	if cfg.SharedRealm == "" {
+		cfg.SharedRealm = "trial"
 	}
 	client := gocloak.NewClient(cfg.BaseURL)
 	secretFn := cfg.SecretProvider
@@ -181,13 +193,31 @@ func (a *Admin) CreateRealmFromTemplate(ctx context.Context, realmName, _ string
 	}
 	tok, err = a.createRealm(ctx, tok, realmName)
 	if err != nil {
-		if isConflict(err) {
-			return domain.NewError(domain.ErrRealmAlreadyDedicated, "realm already exists").WithDetails(map[string]any{"realm": realmName})
+		if !isConflict(err) {
+			return err
+		}
+		// The realm exists. It is left untouched here: it may belong to
+		// another tenant (RP-2 has no owner check). RP-3, which knows the
+		// realm is its own earlier attempt's, calls ConvergeRealm to finish
+		// its setup.
+		return domain.NewError(domain.ErrRealmAlreadyDedicated, "realm already exists").WithDetails(map[string]any{"realm": realmName})
+	}
+	if err := a.initRealm(ctx, tok, realmName); err != nil {
+		// Freshly created and still empty: remove it, so the retry creates
+		// it again rather than finding a half-initialized realm.
+		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+		defer cancel()
+		if delErr := a.client.DeleteRealm(dctx, tok, realmName); delErr != nil && !isNotFound(delErr) {
+			a.log.Warn("create realm: initialization failed and the new realm could not be removed", map[string]any{"realm": realmName, "error": delErr.Error()})
 		}
 		return err
 	}
-	return a.initRealm(ctx, tok, realmName)
+	return nil
 }
+
+// cleanupTimeout bounds a compensating Keycloak call made on a context
+// detached from the caller's deadline.
+const cleanupTimeout = 30 * time.Second
 
 // createRealm creates realmName from the template and returns a token
 // minted after the create. A 409 is returned unwrapped (isConflict) so
@@ -240,12 +270,13 @@ func (a *Admin) createRealm(ctx context.Context, tok, realmName string) (string,
 }
 
 // initRealm applies what the create call cannot carry: the requires-mfa
-// role, the user profile, and the token settings gocloak's
-// RealmRepresentation has no field for. Every step is idempotent, so it
-// also serves as the first half of convergeSharedRealm.
+// role, the user profile, the conditional-MFA browser flow, the realm
+// settings gocloak's RealmRepresentation has no field for (token settings,
+// login flags, themes, SMTP, the browser-flow binding). Every step is idempotent, so it is also
+// the first half of every converge (shared and dedicated realms).
 func (a *Admin) initRealm(ctx context.Context, tok, realmName string) error {
-	// requires-mfa realm role must exist on every dedicated realm for §8.6
-	// to have something to assign.
+	// requires-mfa realm role must exist on every realm for §8.6 to have
+	// something to assign, and before the MFA flow's role condition names it.
 	if _, err := a.client.CreateRealmRole(ctx, tok, realmName, gocloak.Role{Name: gocloak.StringP(RequiresMFARoleName)}); err != nil && !isConflict(err) {
 		return wrapErr("create_realm_role", err)
 	}
@@ -259,8 +290,12 @@ func (a *Admin) initRealm(ctx context.Context, tok, realmName string) error {
 	if err := a.applyUserProfile(ctx, tok, realmName); err != nil {
 		return wrapErr("create_realm: user_profile", err)
 	}
-	if err := a.applyRealmTokenSettings(ctx, tok, realmName); err != nil {
-		return wrapErr("create_realm: token_settings", err)
+	browserFlow, err := a.ensureMFAFlow(ctx, tok, realmName)
+	if err != nil {
+		return wrapErr("create_realm: mfa_flow", err)
+	}
+	if err := a.applyRealmSettings(ctx, tok, realmName, browserFlow); err != nil {
+		return wrapErr("create_realm: realm_settings", err)
 	}
 	return nil
 }

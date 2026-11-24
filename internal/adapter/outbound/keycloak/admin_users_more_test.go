@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Nerzal/gocloak/v13"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -238,6 +239,7 @@ func TestFindUserByEmail_NonUUIDID_ParseError(t *testing.T) {
 
 func TestMigrateUser_Success_WithTotpAndWebauthn(t *testing.T) {
 	userID := uuid.New()
+	var imported struct{ Users []gocloak.User }
 	a := newFakeAdmin(t, nil, func(mux *http.ServeMux) {
 		mux.HandleFunc("GET "+realmPath("trial", "users", userID.String()), func(w http.ResponseWriter, _ *http.Request) {
 			writeJSON(w, http.StatusOK, `{"id":"`+userID.String()+`","username":"a@example.com"}`)
@@ -248,13 +250,19 @@ func TestMigrateUser_Success_WithTotpAndWebauthn(t *testing.T) {
 		mux.HandleFunc("DELETE "+realmPath("trial", "users", userID.String()), func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
 		})
-		mux.HandleFunc("POST "+realmPath("acme", "partialImport"), func(w http.ResponseWriter, _ *http.Request) {
+		mux.HandleFunc("POST "+realmPath("acme", "partialImport"), func(w http.ResponseWriter, r *http.Request) {
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&imported))
 			writeJSON(w, http.StatusOK, `{"added":1,"skipped":0,"overwritten":0}`)
 		})
 	})
 	reenroll, err := a.MigrateUser(context.Background(), "trial", "acme", userID)
 	require.NoError(t, err)
 	require.True(t, reenroll, "a webauthn credential on the source must flag re-enrollment")
+	// G-2: no credential is copied (the Admin API returns no secrets); the
+	// user sets a new password and re-enrolls both factors.
+	u := imported.Users[0]
+	require.Nil(t, u.Credentials)
+	require.ElementsMatch(t, []string{"UPDATE_PASSWORD", "CONFIGURE_TOTP", "webauthn-register"}, *u.RequiredActions)
 }
 
 func TestMigrateUser_Success_NoCredentials(t *testing.T) {
@@ -696,60 +704,6 @@ func TestRevokeUserSessions_GenericErrorPropagates(t *testing.T) {
 	})
 	err := a.RevokeUserSessions(context.Background(), "acme", userID)
 	require.Error(t, err)
-}
-
-// --- ForceLogoutRealm ---
-
-func TestForceLogoutRealm_Success(t *testing.T) {
-	id1 := uuid.New()
-	a := newFakeAdmin(t, nil, func(mux *http.ServeMux) {
-		mux.HandleFunc("GET "+realmPath("acme", "users"), func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, http.StatusOK, `[{"id":"`+id1.String()+`"},{"username":"no-id"}]`)
-		})
-		mux.HandleFunc("POST "+realmPath("acme", "users", id1.String(), "logout"), func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, http.StatusOK, `{}`)
-		})
-	})
-	require.NoError(t, a.ForceLogoutRealm(context.Background(), "acme"))
-}
-
-func TestForceLogoutRealm_ListUsersError(t *testing.T) {
-	a := newFakeAdmin(t, nil, func(mux *http.ServeMux) {
-		mux.HandleFunc("GET "+realmPath("acme", "users"), func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, http.StatusInternalServerError, `{}`)
-		})
-	})
-	err := a.ForceLogoutRealm(context.Background(), "acme")
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "list_users")
-}
-
-func TestForceLogoutRealm_LogoutNotFoundIsIgnored(t *testing.T) {
-	id1 := uuid.New()
-	a := newFakeAdmin(t, nil, func(mux *http.ServeMux) {
-		mux.HandleFunc("GET "+realmPath("acme", "users"), func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, http.StatusOK, `[{"id":"`+id1.String()+`"}]`)
-		})
-		mux.HandleFunc("POST "+realmPath("acme", "users", id1.String(), "logout"), func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, http.StatusNotFound, `{}`)
-		})
-	})
-	require.NoError(t, a.ForceLogoutRealm(context.Background(), "acme"))
-}
-
-func TestForceLogoutRealm_LogoutGenericErrorPropagates(t *testing.T) {
-	id1 := uuid.New()
-	a := newFakeAdmin(t, nil, func(mux *http.ServeMux) {
-		mux.HandleFunc("GET "+realmPath("acme", "users"), func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, http.StatusOK, `[{"id":"`+id1.String()+`"}]`)
-		})
-		mux.HandleFunc("POST "+realmPath("acme", "users", id1.String(), "logout"), func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, http.StatusInternalServerError, `{}`)
-		})
-	})
-	err := a.ForceLogoutRealm(context.Background(), "acme")
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "force_logout_realm: logout")
 }
 
 // --- Action-email links (HLD §8.2.7) ---

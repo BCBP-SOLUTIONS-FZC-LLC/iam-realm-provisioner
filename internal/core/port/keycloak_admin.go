@@ -2,10 +2,16 @@ package port
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+// ErrSourceUserRestored marks a MigrateUser error after which the user was
+// put back in the source realm without credentials: the caller should send
+// them an UPDATE_PASSWORD email.
+var ErrSourceUserRestored = errors.New("migrate user: source user restored without credentials")
 
 // KeycloakAdmin is the sole seam onto Keycloak's Admin API (RP-INV-1) — no
 // other package in this service, and no other service in the platform, may
@@ -43,6 +49,13 @@ type KeycloakAdmin interface {
 	// trial user, HLD §5.4) and an admin-only tenant_id user-profile
 	// attribute. Idempotent; run at server startup (§12.2).
 	EnsureSharedRealm(ctx context.Context, realmName string) error
+	// ConvergeRealm brings an existing dedicated realm up to what this
+	// service owns today: requires-mfa role, user profile, conditional-MFA
+	// browser flow, token settings, login flags (password reset on),
+	// themes, SMTP relay, tender-web's redirect
+	// URIs and the public clients' mappers and scopes (HLD gap G-5).
+	// Idempotent; run by the realm-converge reconciler job.
+	ConvergeRealm(ctx context.Context, realmName string) error
 	// EnsurePlatformRealm creates the operator platform realm when absent,
 	// then converges it (CD-52 item 2): platform_operator realm role,
 	// realm-wide OTP enforcement (browser flow conditional-OTP subflow set
@@ -76,10 +89,15 @@ type KeycloakAdmin interface {
 	// Returns a distinguishable ErrKeycloakUserNotFound, never a bare nil
 	// result, when no user with that email exists in realmName.
 	FindUserByEmail(ctx context.Context, realmName, email string) (*ExistingUser, error)
-	// MigrateUser recreates a trial user in a dedicated realm, preserving
-	// sub, copying the TOTP credential, and flagging WEBAUTHN_REGISTER when
-	// the source user held a WebAuthn credential (WebAuthn cannot migrate
-	// across realms, §8.3).
+	// MigrateUser moves a user between realms preserving sub, email,
+	// name, attributes and required actions. Credentials cannot move (the
+	// Admin API never returns secrets; WebAuthn is bound to the source
+	// realm), so the user gets UPDATE_PASSWORD, plus CONFIGURE_TOTP /
+	// webauthn-register when they had those factors (HLD gap G-2);
+	// webauthnReenrollRequired reports the passkey case. A failed import
+	// restores the source user, so a failed conversion loses nobody; that
+	// error then matches ErrSourceUserRestored (the user has no password).
+	// The user's sessions in sourceRealm are ended before the delete.
 	MigrateUser(ctx context.Context, sourceRealm, targetRealm string, keycloakUserID uuid.UUID) (webauthnReenrollRequired bool, err error)
 	// ListUsersByTenant returns the Keycloak user IDs of every user in
 	// realmName carrying the given tenant_id attribute (§8.3 conversion —
@@ -98,9 +116,6 @@ type KeycloakAdmin interface {
 	// RevokeUserSessions logs out and invalidates every active session and
 	// token for keycloakUserID (RP-16). Idempotent.
 	RevokeUserSessions(ctx context.Context, realmName string, keycloakUserID uuid.UUID) error
-	// ForceLogoutRealm terminates every active session in realmName (used
-	// at conversion to force-logout shared-realm sessions, §8.3).
-	ForceLogoutRealm(ctx context.Context, realmName string) error
 
 	// ── MFA (§8.6) ────────────────────────────────────────────────────────
 

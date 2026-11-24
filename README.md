@@ -1,10 +1,10 @@
 # iam-realm-provisioner
 
-The Realm Provisioner Service — the **single writer to the Keycloak Admin API** (RP-INV-1) and the system of record for tenant identity lifecycle in the IAM subsystem. It provisions and tears down Keycloak realms and users, migrates trial tenants into dedicated realms, configures per-tenant SAML/OIDC identity providers (secrets held only in OpenBao, never Postgres), and drives the tenant lifecycle state machine (trial → active → suspended → offboarded) via seven scheduled reconciler jobs.
+The Realm Provisioner Service — the **single writer to the Keycloak Admin API** (RP-INV-1) and the system of record for tenant identity lifecycle in the IAM subsystem. It provisions and tears down Keycloak realms and users, migrates trial tenants into dedicated realms, configures per-tenant SAML/OIDC identity providers (secrets held only in OpenBao, never Postgres), and drives the tenant lifecycle state machine (trial → active → suspended → offboarded) via nine scheduled reconciler jobs.
 
 **Repository:** `github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner`
 **Module:** Go 1.26.11 · private module · deployed as three binaries from one image (`cmd/server`, `cmd/reconciler`, `cmd/migrate`)
-**Design:** Refines the IAM HLD (`IAM HLD v1.42`, §5.2); LLD **v1.50 Approved** (`docs/lld/iam-lld-realm-provisioner-service.md`)
+**Design:** Refines the IAM HLD (`IAM HLD v1.42`, §5.2); LLD **v1.52 Approved** (`docs/lld/iam-lld-realm-provisioner-service.md`)
 
 ---
 
@@ -54,7 +54,7 @@ Every mutating endpoint below marked "required" enforces `RequireIdempotencyKey`
 |---|---|---|---|
 | RP-1 | `POST /tenants/provision-trial` | required | Create a trial user in the shared `trial` realm, stamp `tenant_id`, trigger `VERIFY_EMAIL`. `plan` ∈ `starter`\|`pro`\|`enterprise`. Requires `terms_acceptance` (see §3 below). Emits `TenantIdentityProvisioned`. |
 | RP-2 | `POST /tenants/provision-direct` | required | Provision a **dedicated** realm straight away: create realm from template, register OIDC clients, create admin user. Requires `terms_acceptance`. Emits `TenantIdentityProvisioned` + `TenantRealmReady` + `DirectPaidSignup` + `TenantConverted{direct_signup:true}`. |
-| RP-3 | `POST /tenants/:id/convert` | required | Trial → dedicated conversion: create dedicated realm, migrate every trial user (`sub`-preserving, TOTP copied, WebAuthn re-enrollment flagged), force-logout the shared realm. Emits `TenantRealmReady` + `TenantConverted{direct_signup:false}`. |
+| RP-3 | `POST /tenants/:id/convert` | required | Trial → dedicated conversion: create dedicated realm, migrate every trial user (`sub`-preserving; credentials cannot move, so each user gets `UPDATE_PASSWORD` + MFA re-enrollment and an emailed set-up link, G-2), signing only this tenant's users out of the shared realm (G-3). Emits `TenantRealmReady` + `TenantConverted{direct_signup:false}`. |
 | RP-4 | `POST /tenants/:id/revert-conversion` | required | Undo Convert within the 7-day reversal window: migrate users back, tear down the dedicated realm, and re-mint the tenant's `platform-automation` client back in the shared realm (§2.5 — the dedicated realm's client died with the realm). `409 revert_window_expired` past the window. Emits `TrialReactivated`. Named callers: Billing (on fraud/chargeback dispute, CD-10). |
 | RP-5 | `POST /tenants/:id/users` | required | Create an invited user in the tenant's current realm with `required_actions` applied verbatim. No local persistence. |
 | RP-6 | `PUT /tenants/:id/idp` | required | Configure a SAML/OIDC IdP behind the §11.6 region-portability gate. Requires a `dedicated` realm (`409 idp_requires_dedicated_realm` otherwise). |
@@ -138,7 +138,7 @@ Clean Architecture — dependencies point inward; outer layers never import inne
 iam-realm-provisioner/
 ├── cmd/
 │   ├── server/                        # HTTP composition root: pool+GUC wiring, migrations (unless RUN_MIGRATIONS=false), outbox runner, 3 SQS consumers, platform-audit outbox Runner (AL-5)
-│   ├── reconciler/                    # Single binary, --job=<name>; jobs/ holds the 7 CronJob entry points; metrics pushed to the Pushgateway
+│   ├── reconciler/                    # Single binary, --job=<name>; jobs/ holds the 9 CronJob entry points; metrics pushed to the Pushgateway
 │   └── migrate/                       # Helm pre-install/pre-upgrade migrate Job (postgres.MigrateSchema)
 ├── internal/
 │   ├── core/
@@ -166,7 +166,7 @@ iam-realm-provisioner/
 │   ├── asyncapi.yaml                  # AsyncAPI 3.0 — iam-tenant-events (9 published) + 3 inbound SQS channels + 3 downstream Commercial consumer queue references (CD-26)
 │   └── embed.go                       # //go:embed asyncapi.yaml — served from the compiled binary, no source tree in the image
 ├── deploy/                            # Helm chart, AWS IAM policy, OpenBao policy, Prometheus alerts, Keycloak realm template
-├── docs/lld/                          # LLD v1.50
+├── docs/lld/                          # LLD v1.52
 ├── docs/observability/                # Observability Standard implementation, generated metric registry, metric migration history, per-alert runbooks
 ├── docs/runbook.md                    # Operator procedures for the headline incident scenarios (§24)
 ├── docs/runbook-schema-registry.md    # Schema-governance operator runbook (shared iam-tenant-events registry)
@@ -368,7 +368,7 @@ The only rate limiter in this codebase is **outbound**, client-side, against Key
 
 ### 11. Background reconcilers you may observe
 
-Seven CronJobs, one Helm manifest (`deploy/helm/templates/cronjobs.yaml`), each `cmd/reconciler --job=<name>` against the same image:
+Nine CronJobs, one Helm manifest (`deploy/helm/templates/cronjobs.yaml`), each `cmd/reconciler --job=<name>` against the same image:
 
 | CronJob (`--job=`) | Schedule | Purpose |
 |---|---|---|
@@ -380,6 +380,7 @@ Seven CronJobs, one Helm manifest (`deploy/helm/templates/cronjobs.yaml`), each 
 | `outbox-prune` | `0 4 * * *` | Prunes published `outbox_events` past `OUTBOX_RETENTION_DAYS`. |
 | `processed-events-prune` | `30 4 * * *` | Prunes `processed_events` rows past `PROCESSED_EVENTS_TTL_DAYS`. |
 | `ledger-prune` | `0 5 * * *` | Prunes `provisioning_operations` past `PROVISIONING_OPERATIONS_TTL_DAYS` (30) and `rls_violation_log` past `RLS_VIOLATION_LOG_TTL_DAYS` (90), in batched deletes. |
+| `realm-converge` | `0 6 * * *` | HLD G-5 (LLD rev 1.52): `ConvergeRealm` on every live dedicated realm — MFA browser flow, password reset, SMTP relay, themes, `tender-web`'s URIs. Keyset-paged; a failing realm is retried next run. Runs with `RECONCILER_TIMEOUT=50m`. |
 
 Every job is idempotent per tenant (safe to re-run) and batched (`RECONCILER_BATCH_LIMIT`, default 100).
 

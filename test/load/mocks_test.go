@@ -77,6 +77,10 @@ func (m *loadTenantRealmRepository) ListExpiredTrials(_ context.Context, _ int) 
 	return nil, nil
 }
 
+func (m *loadTenantRealmRepository) ListLiveDedicatedRealms(ctx context.Context, afterTenantID uuid.UUID, limit int) ([]*domain.TenantRealm, error) {
+	return nil, nil
+}
+
 func (m *loadTenantRealmRepository) ListSuspendedPastRetention(_ context.Context, _, _ int) ([]*domain.TenantRealm, error) {
 	return nil, nil
 }
@@ -192,7 +196,7 @@ func (loadTokenServiceClient) JWKSURLFor(tenantID uuid.UUID) string {
 
 // noopLogger implements port.Logger without emitting anything — the
 // per-call WARN paths Convert exercises on non-fatal Keycloak errors
-// (e.g. ForceLogoutRealm) aren't interesting to this suite's assertions.
+// (e.g. a failed shared-realm session revoke) aren't interesting to this suite's assertions.
 type noopLogger struct{}
 
 func (noopLogger) Debug(string, map[string]any) {}

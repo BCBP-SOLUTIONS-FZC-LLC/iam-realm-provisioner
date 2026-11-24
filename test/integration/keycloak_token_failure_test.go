@@ -59,7 +59,6 @@ func TestKeycloakAdmin_TokenFailure_PropagatesFromEveryMethod(t *testing.T) {
 	require.Error(t, admin.HardDeleteUsersInRealm(ctx, realm, uuid.New()))
 	require.Error(t, admin.DeleteUser(ctx, realm, userID))
 	require.Error(t, admin.RevokeUserSessions(ctx, realm, userID))
-	require.Error(t, admin.ForceLogoutRealm(ctx, realm))
 
 	require.Error(t, admin.AssignRequiresMFA(ctx, realm, userID))
 	require.Error(t, admin.RevokeRequiresMFA(ctx, realm, userID))
