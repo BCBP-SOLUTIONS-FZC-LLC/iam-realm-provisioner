@@ -374,9 +374,21 @@ func (a *Admin) ExportRealm(ctx context.Context, realmName string) (export []byt
 	if err != nil {
 		return nil, wrapErr("export_realm: get_realm", err)
 	}
-	users, err := a.client.GetUsers(ctx, tok, realmName, gocloak.GetUsersParams{})
-	if err != nil {
-		return nil, wrapErr("export_realm: get_users", err)
+	// Paged like usersByTenantAttribute: one call returns at most 100
+	// users, and offboarding deletes the realm on the strength of this
+	// export (RP-EVT-4), so a truncated export would lose users for good.
+	var users []*gocloak.User
+	for first := 0; ; first += usersPageSize {
+		page, err := a.client.GetUsers(ctx, tok, realmName, gocloak.GetUsersParams{
+			First: gocloak.IntP(first), Max: gocloak.IntP(usersPageSize),
+		})
+		if err != nil {
+			return nil, wrapErr("export_realm: get_users", err)
+		}
+		users = append(users, page...)
+		if len(page) < usersPageSize {
+			break
+		}
 	}
 	for _, u := range users {
 		if u.ID == nil {

@@ -223,8 +223,14 @@ func (a *Admin) ensureSubflow(ctx context.Context, tok, realm, parent, alias, re
 	return a.ensureRequirement(ctx, tok, realm, func(e flowExecution) bool { return e.isFlow() && e.displayName() == alias }, req)
 }
 
+// deleteExecution removes e. A 404 counts as done: another replica
+// converging at the same moment may have deleted the same duplicate.
 func (a *Admin) deleteExecution(ctx context.Context, tok, realm string, e flowExecution) error {
-	if err := a.authCall(ctx, tok, "DELETE", a.authURL(realm, "executions", e.id()), nil, nil, false); err != nil {
+	resp, err := a.client.GetRequestWithBearerAuth(ctx, tok).Delete(a.authURL(realm, "executions", e.id()))
+	if err == nil && resp.IsError() && resp.StatusCode() != 404 {
+		err = fmt.Errorf("unexpected status %d: %s", resp.StatusCode(), resp.String())
+	}
+	if err != nil {
 		return fmt.Errorf("mfa_flow: delete %s %s: %w", e.displayName(), e.id(), err)
 	}
 	return nil

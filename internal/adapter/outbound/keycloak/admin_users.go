@@ -267,15 +267,15 @@ func (a *Admin) MigrateUser(ctx context.Context, sourceRealm, targetRealm string
 
 	tok, err := a.token(ctx)
 	if err != nil {
-		return false, wrapErr("migrate_user: token", err)
+		return false, errors.Join(wrapErr("migrate_user: token", err), port.ErrTargetUntouched)
 	}
 	src, err := a.client.GetUserByID(ctx, tok, sourceRealm, keycloakUserID.String())
 	if err != nil {
-		return false, wrapErr("migrate_user: get_user", err)
+		return false, errors.Join(wrapErr("migrate_user: get_user", err), port.ErrTargetUntouched)
 	}
 	creds, err := a.client.GetCredentials(ctx, tok, sourceRealm, keycloakUserID.String())
 	if err != nil {
-		return false, wrapErr("migrate_user: get_credentials", err)
+		return false, errors.Join(wrapErr("migrate_user: get_credentials", err), port.ErrTargetUntouched)
 	}
 	// GetUserByID carries no role mappings, and an import without them
 	// would drop requires-mfa — which the MFA browser flow now depends on.
@@ -283,7 +283,7 @@ func (a *Admin) MigrateUser(ctx context.Context, sourceRealm, targetRealm string
 	// in every realm it owns (initRealm), so it is the only one carried.
 	holdsMFA, err := a.hasRealmRole(ctx, tok, sourceRealm, keycloakUserID)
 	if err != nil {
-		return false, wrapErr("migrate_user: get_roles", err)
+		return false, errors.Join(wrapErr("migrate_user: get_roles", err), port.ErrTargetUntouched)
 	}
 
 	var actions []string
@@ -341,9 +341,15 @@ func (a *Admin) MigrateUser(ctx context.Context, sourceRealm, targetRealm string
 	// transport can replay a DELETE whose first attempt succeeded but whose
 	// response was lost, and that replay 404s.
 	if err := a.client.DeleteUser(ctx, tok, sourceRealm, keycloakUserID.String()); err != nil && !isNotFound(err) {
-		return false, wrapErr("migrate_user: delete_source", err)
+		// No import was attempted, so the target holds nothing of this user.
+		return false, errors.Join(wrapErr("migrate_user: delete_source", err), port.ErrTargetUntouched)
 	}
 	if importErr := a.partialImportUser(ctx, tok, targetRealm, target); importErr != nil {
+		// The recovery gets a fresh budget of its own: a slow, retried import
+		// can use up the first one, and the user is now in neither realm
+		// until the read-back or the restore lands.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+		defer cancel()
 		if _, getErr := a.client.GetUserByID(ctx, tok, targetRealm, keycloakUserID.String()); getErr == nil {
 			// The import landed; only its response was lost.
 			return webauthnReenroll, nil
@@ -355,7 +361,7 @@ func (a *Admin) MigrateUser(ctx context.Context, sourceRealm, targetRealm string
 			})
 			return false, wrapErr("migrate_user: partial_import (source restore also failed)", importErr)
 		}
-		return false, errors.Join(wrapErr("migrate_user: partial_import (source user restored)", importErr), port.ErrSourceUserRestored)
+		return false, errors.Join(wrapErr("migrate_user: partial_import (source user restored)", importErr), port.ErrSourceUserRestored, port.ErrTargetUntouched)
 	}
 	return webauthnReenroll, nil
 }

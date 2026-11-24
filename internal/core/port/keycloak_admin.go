@@ -13,6 +13,12 @@ import (
 // them an UPDATE_PASSWORD email.
 var ErrSourceUserRestored = errors.New("migrate user: source user restored without credentials")
 
+// ErrTargetUntouched marks a MigrateUser error after which the target realm
+// holds nothing of this user (the call failed before its import, or the
+// import failed and the source user was restored). A caller may then still
+// tear down a target realm no earlier user reached.
+var ErrTargetUntouched = errors.New("migrate user: target realm untouched")
+
 // KeycloakAdmin is the sole seam onto Keycloak's Admin API (RP-INV-1) — no
 // other package in this service, and no other service in the platform, may
 // hold a Keycloak admin credential or call gocloak directly. Every method
