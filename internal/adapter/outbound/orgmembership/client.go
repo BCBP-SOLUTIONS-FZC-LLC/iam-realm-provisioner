@@ -183,7 +183,7 @@ type publicResolveResponse struct {
 // ResolveWorkspaceRealm calls O&M's PUB-1
 // GET /api/v1/public/tenants/resolve?identifier=<slug> — the same anonymous
 // lookup the web shell makes before a sign-in to /t/<slug>/ — and returns
-// the realm it names, or "" when it finds no workspace. RP-3 waits on it
+// the realm it names, or "" when it finds no workspace. RP-3 and RP-4 wait on it
 // before the welcome emails (LLD RP-D27). The route takes no identity
 // headers.
 func (c *Client) ResolveWorkspaceRealm(ctx context.Context, slug string) (string, error) {

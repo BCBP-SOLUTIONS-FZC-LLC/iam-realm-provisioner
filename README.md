@@ -684,8 +684,8 @@ Coverage is measured over `./cmd/...`, `./internal/...`, `./pkg/...` (`COVER_PKG
 | `REALM_TEMPLATE_VERSION` | `v1` | `v1` | Active dedicated-realm template version |
 | `BAO_ADDR` | `http://localhost:8210` | — | OpenBao address — Kubernetes auth (pod ServiceAccount token) |
 | `BAO_AUTH_ROLE` / `BAO_KV_MOUNT` / `BAO_IDP_PATH_PREFIX` / `BAO_KEYCLOAK_ADMIN_PATH` | `iam-realm-provisioner` / `secret` / `iam/realm-provisioner/idp` / `iam/realm-provisioner/keycloak-admin` | same | OpenBao path/mount wiring |
-| `ORG_MEMBERSHIP_BASE_URL` | `http://localhost:8082` | — | **Required outside dev.** O&M client — I-8 residual-MFA check, and PUB-1 before RP-3's welcome emails |
-| `CONVERT_EMAIL_REALM_SWITCH_WAIT` | `5m` | — | How long RP-3's welcome emails wait for O&M's PUB-1 to name the new realm before going anyway (RP-D27) |
+| `ORG_MEMBERSHIP_BASE_URL` | `http://localhost:8082` | — | **Required outside dev.** O&M client — I-8 residual-MFA check, and PUB-1 before RP-3/RP-4 welcome emails |
+| `CONVERT_EMAIL_REALM_SWITCH_WAIT` | `5m` | — | How long RP-3/RP-4 welcome emails wait for O&M's PUB-1 to name the realm the users moved to before going anyway (RP-D27) |
 | `ORG_MEMBERSHIP_TIMEOUT_MS` | `5s` | `5s` | O&M HTTP client per-request timeout — Go `time.ParseDuration` string (e.g. `5s`, `30s`); a bare integer parses as an error and silently falls back to the default (`_MS` suffix in the name is legacy) |
 | `TOKEN_SERVICE_BASE_URL` | `http://localhost:8083` | — | **Required outside dev.** Token Service client — TS-1/TS-4 mint/rotate handshake (§2.5), required for every RP-1/RP-2/RP-3/RP-4 call and RP-17; no optional-degrade path (unlike `ORG_MEMBERSHIP_BASE_URL`'s reconciler-only usage) |
 | `REALM_EXPORT_BUCKET` / `REALM_EXPORT_KMS_KEY` | `iam-realm-exports` / — | `iam-realm-exports` / — | Offboarding export target |

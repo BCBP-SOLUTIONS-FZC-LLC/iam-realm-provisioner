@@ -105,3 +105,35 @@ func TestConvert_WelcomeEmailWaitStopsAtDrain(t *testing.T) {
 		t.Fatal("Drain returned before the welcome email was sent")
 	}
 }
+
+// RP-4: the emails wait for PUB-1 to name the shared realm again (O&M
+// resets it when it projects TrialReactivated, LLD §16 RP-14).
+func TestRevertConversion_WelcomeEmailWaitsForPUB1Switch(t *testing.T) {
+	svc, kc, realms, _, _ := newProvisioningTestService(t)
+	pub1 := &fakeWorkspaceResolver{answers: []string{"tenant-acme", "tenant-acme", "trial"}}
+	svc.WithWorkspaceResolver(pub1, 5*time.Second, 10*time.Millisecond)
+	tenantID := uuid.New()
+	convertedAt := time.Now().UTC().Add(-time.Hour)
+	seedDedicatedRealm(realms, tenantID, &convertedAt)
+	slug := "acme"
+	realms.rows[tenantID].TenantSlug = &slug
+	kc.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) {
+		return []uuid.UUID{uuid.New()}, nil
+	}
+	kc.MigrateUserFn = func(ctx context.Context, src, dst string, uid uuid.UUID) (bool, error) { return false, nil }
+	kc.DeleteRealmIfExistsFn = func(ctx context.Context, realmName string) error { return nil }
+	sent := make(chan string, 1)
+	kc.SendActionsEmailFn = func(ctx context.Context, realmName string, uid uuid.UUID, actions []string, lifespan time.Duration, link *port.ActionLink) error {
+		sent <- realmName
+		return nil
+	}
+	_, err := svc.RevertConversion(context.Background(), "rev-pub1-switch", tenantID, "", 7, 14)
+	require.NoError(t, err)
+	select {
+	case realm := <-sent:
+		assert.Equal(t, "trial", realm)
+	case <-time.After(3 * time.Second):
+		t.Fatal("welcome email not sent after PUB-1 switched back")
+	}
+	assert.Equal(t, 3, pub1.callCount(), "sent only once PUB-1 answered the shared realm")
+}

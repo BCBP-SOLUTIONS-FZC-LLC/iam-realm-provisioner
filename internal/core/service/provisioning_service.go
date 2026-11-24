@@ -73,7 +73,7 @@ type ProvisioningService struct {
 	// a welcome-email wait stops at shutdown and sends at once.
 	drained chan struct{}
 
-	// workspaces is O&M's PUB-1, which RP-3 waits on before the welcome
+	// workspaces is O&M's PUB-1, which RP-3/RP-4 wait on before the welcome
 	// emails (WithWorkspaceResolver, RP-D27). nil sends them at once.
 	workspaces port.WorkspaceResolver
 	switchWait time.Duration
@@ -195,7 +195,7 @@ func (s *ProvisioningService) workspaceLink(slug string) *port.ActionLink {
 	return &port.ActionLink{ClientID: s.webClientID, RedirectURI: s.webBaseURL + "/t/" + url.PathEscape(slug) + "/"}
 }
 
-// DefaultRealmSwitchWait bounds how long RP-3's welcome emails wait for
+// DefaultRealmSwitchWait bounds how long RP-3/RP-4's welcome emails wait for
 // PUB-1 to name the new realm, and DefaultRealmSwitchPoll is how often it is
 // asked. O&M usually switches within seconds of the commit; past the wait
 // the emails go anyway (the link stays valid for days).
@@ -204,12 +204,12 @@ const (
 	DefaultRealmSwitchPoll = 2 * time.Second
 )
 
-// WithWorkspaceResolver makes RP-3 send its welcome emails only once
-// Org & Membership's PUB-1 resolves the workspace slug to the new dedicated
-// realm (RP-D27): the emailed link ends on /t/<slug>/, which the web shell
-// resolves through PUB-1, so a link clicked before O&M has processed
-// TenantRealmReady would otherwise open the old trial realm, where the user
-// no longer exists. wait and poll <= 0 take the defaults. Returns s for
+// WithWorkspaceResolver makes RP-3 and RP-4 send their welcome emails only
+// once Org & Membership's PUB-1 resolves the workspace slug to the realm the
+// users were moved to (RP-D27): the emailed link ends on /t/<slug>/, which
+// the web shell resolves through PUB-1, so a link clicked before O&M has
+// projected the move (TenantRealmReady for RP-3, TrialReactivated for RP-4)
+// would otherwise open the realm the user just left. wait and poll <= 0 take the defaults. Returns s for
 // chaining.
 func (s *ProvisioningService) WithWorkspaceResolver(r port.WorkspaceResolver, wait, poll time.Duration) *ProvisioningService {
 	if wait <= 0 {
@@ -1497,10 +1497,9 @@ func (s *ProvisioningService) RevertConversion(ctx context.Context, idempotencyK
 	if err := s.idempotency.Complete(ctx, idempotencyKey, body); err != nil {
 		s.log.WarnContext(ctx, "revert_conversion: idempotency complete failed", "tenant_id", tenantID, "error", err.Error())
 	}
-	// No PUB-1 wait: O&M does not move PUB-1 back to the shared realm on
-	// TrialReactivated (LLD §16 open item RP-14), so the wait could only
-	// time out.
-	s.emailMigratedUsersAsync(ctx, "revert_conversion", s.sharedRealm, tenantID, revertSlug, false)
+	// Waits for PUB-1 to name the shared realm again: O&M moves it back when
+	// it projects TrialReactivated (LLD §16 RP-14, resolved).
+	s.emailMigratedUsersAsync(ctx, "revert_conversion", s.sharedRealm, tenantID, revertSlug, true)
 	return result, nil
 }
 
