@@ -197,7 +197,7 @@ POST /tenants/:id/revert-conversion
     current.{Strategy:"shared", RealmName:sharedRealm, KeycloakShard:nil, ConvertedAt:nil, TrialEndsAt:now()+newTrialDurationDays, Status:"active",
               ServiceAccountPrincipalID:principalID, ServiceAccountKeycloakClientID:"platform-automation-"+tenant_id}
     tenant_realms.Update(current)
-    outbox.Enqueue(TrialReactivated{tenant_id, new_trial_ends_at})
+    outbox.Enqueue(TrialReactivated{tenant_id, new_trial_ends_at, reason:"conversion_revert"})
   idempotency.Complete(key, result)
   go { awaitWorkspaceRealm(slug, sharedRealm)           -- O&M resets PUB-1 on TrialReactivated (RP-D27; LLD §16 RP-14)
        emailMigratedUsers(sharedRealm, tenant_id, slug) } -- background (Drain waits), best-effort
@@ -298,7 +298,7 @@ POST /tenants/:id/reactivate {source, reason?, new_trial_ends_at?}
     if shared and new_trial_ends_at is nil -> new_trial_ends_at := now()+30d  (never send TrialReactivated with an empty end date)
     row.{Status:"active", DisabledAt:nil, TrialEndsAt:new_trial_ends_at? if shared}
     tenant_realms.Update(row)
-    row.Strategy=="shared" -> outbox.Enqueue(TrialReactivated{...})
+    row.Strategy=="shared" -> outbox.Enqueue(TrialReactivated{tenant_id, new_trial_ends_at, reason:"trial_reactivation"})
     else                   -> outbox.Enqueue(TenantReactivated{tenant_id, realm, source, reason})
   -> 200 {tenant_id, status:"active"}
 ```

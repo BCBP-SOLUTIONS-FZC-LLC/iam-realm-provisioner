@@ -456,6 +456,7 @@ func TestReactivate_SharedStrategy_EmitsTrialReactivated(t *testing.T) {
 	assert.Equal(t, domain.EventTrialReactivated, pub.events[0].Type)
 	payload := pub.events[0].Data.(domain.TrialReactivatedPayload)
 	assert.Equal(t, newEnds.Format(time.RFC3339), payload.NewTrialEndsAt)
+	assert.Equal(t, domain.TrialReactivatedReasonReactivation, payload.Reason)
 }
 
 // Shared-strategy reactivation with no newTrialEndsAt supplied defaults it

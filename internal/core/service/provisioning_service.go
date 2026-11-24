@@ -1486,7 +1486,7 @@ func (s *ProvisioningService) RevertConversion(ctx context.Context, idempotencyK
 		return pub.Enqueue(ctx, &domain.Event{
 			Type: domain.EventTrialReactivated, TenantID: tenantID,
 			Actor: callerActor(ctx),
-			Data:  domain.TrialReactivatedPayload{TenantID: tenantID, NewTrialEndsAt: newTrialEndsAt.Format(time.RFC3339)},
+			Data:  domain.TrialReactivatedPayload{TenantID: tenantID, NewTrialEndsAt: newTrialEndsAt.Format(time.RFC3339), Reason: domain.TrialReactivatedReasonConversionRevert},
 		})
 	})
 	if err != nil {

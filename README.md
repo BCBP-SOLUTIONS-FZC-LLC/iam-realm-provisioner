@@ -4,7 +4,7 @@ The Realm Provisioner Service — the **single writer to the Keycloak Admin API*
 
 **Repository:** `github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner`
 **Module:** Go 1.26.11 · private module · deployed as three binaries from one image (`cmd/server`, `cmd/reconciler`, `cmd/migrate`)
-**Design:** Refines the IAM HLD (`IAM HLD v1.42`, §5.2); LLD **v1.53 Approved** (`docs/lld/iam-lld-realm-provisioner-service.md`)
+**Design:** Refines the IAM HLD (`IAM HLD v1.42`, §5.2); LLD **v1.54 Approved** (`docs/lld/iam-lld-realm-provisioner-service.md`)
 
 ---
 
@@ -166,7 +166,7 @@ iam-realm-provisioner/
 │   ├── asyncapi.yaml                  # AsyncAPI 3.0 — iam-tenant-events (9 published) + 3 inbound SQS channels + 3 downstream Commercial consumer queue references (CD-26)
 │   └── embed.go                       # //go:embed asyncapi.yaml — served from the compiled binary, no source tree in the image
 ├── deploy/                            # Helm chart, AWS IAM policy, OpenBao policy, Prometheus alerts, Keycloak realm template
-├── docs/lld/                          # LLD v1.53
+├── docs/lld/                          # LLD v1.54
 ├── docs/observability/                # Observability Standard implementation, generated metric registry, metric migration history, per-alert runbooks
 ├── docs/runbook.md                    # Operator procedures for the headline incident scenarios (§24)
 ├── docs/runbook-schema-registry.md    # Schema-governance operator runbook (shared iam-tenant-events registry)
@@ -292,7 +292,7 @@ This service publishes to **`iam-tenant-events`** via a transactional outbox —
 | `TenantConverted` | RP-2 (`direct_signup:true`), RP-3 (`false`) | `tenant_id`, `realm`, `plan`, `billing_subscription_id?`, `users_migrated`, `direct_signup` |
 | `DirectPaidSignup` | RP-2 | `tenant_id`, `realm`, `direct_signup` |
 | `TrialExpired` | RP-C1 / RP-12 | `tenant_id`, `trial_ends_at`, `grace_ends_at` |
-| `TrialReactivated` | RP-4, RP-10 | `tenant_id`, `new_trial_ends_at` |
+| `TrialReactivated` | RP-4, RP-10 | `tenant_id`, `new_trial_ends_at`, `reason` (`conversion_revert` \| `trial_reactivation`) |
 | `TenantSuspended` | RP-C3 (`source:"billing_lapse"`), RP-14 (`source:"operator"`) | `tenant_id`, `realm`, `cancelled_at?`, `suspended_at`, `source`, `reason?` |
 | `TenantOffboarded` | RP-C3 | `tenant_id`, `realm`, `export_s3_key`, `offboarded_at` |
 | `TenantReactivated` | RP-10 | `tenant_id`, `realm`, `source`, `reason?` |

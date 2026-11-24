@@ -291,7 +291,7 @@ operations:
     action: send
     channel:
       $ref: '#/channels/iamTenantEvents'
-    summary: RP-10's trial branch emits TrialReactivated.
+    summary: RP-10's trial branch (reason trial_reactivation) and RP-4 (reason conversion_revert) emit TrialReactivated.
     messages:
       - $ref: '#/channels/iamTenantEvents/messages/TrialReactivated'
 
@@ -619,6 +619,10 @@ components:
       properties:
         tenant_id: { type: string, format: uuid }
         new_trial_ends_at: { type: string, format: date-time }
+        # Rev 1.54 (additive, always sent): RP-10 sends trial_reactivation,
+        # RP-4 sends conversion_revert. Optional in the schema so an event
+        # emitted before rev 1.54 still validates.
+        reason: { type: string, enum: [trial_reactivation, conversion_revert] }
 
     TenantSuspendedPayload:
       type: object
