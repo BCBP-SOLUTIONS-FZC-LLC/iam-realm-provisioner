@@ -81,7 +81,7 @@ Envelope `source = "iam-realm-provisioner"`. Cron-originated events (RP-C1/RP-C3
 | `TenantConverted` | RP-2 (`direct_signup:true`), RP-3 (`direct_signup:false`) | `tenant_id`, `realm`, `plan`, `billing_subscription_id?`, `users_migrated`, `direct_signup` |
 | `DirectPaidSignup` | RP-2 | `tenant_id`, `realm`, `direct_signup` |
 | `TrialExpired` | RP-C1 (sweep) / RP-12 (direct call) | `tenant_id`, `trial_ends_at`, `grace_ends_at` |
-| `TrialReactivated` | RP-4 (revert), RP-10 (shared-strategy reactivate) | `tenant_id`, `new_trial_ends_at`, `reason` (`conversion_revert` from RP-4, `trial_reactivation` from RP-10; rev 1.54, RP-D28) |
+| `TrialReactivated` | RP-4 (revert), RP-10 (shared-strategy reactivate) | `tenant_id`, `new_trial_ends_at`, `reason` (`conversion_revert` from RP-4, `trial_reactivation` from RP-10; rev 1.54, RP-D28); O&M stores `new_trial_ends_at` as the tenant's trial end (RP-D29) |
 | `TenantSuspended` | RP-C3 (`source:"billing_lapse"`), RP-14 (`source:"operator"`) | `tenant_id`, `realm`, `cancelled_at?`, `suspended_at`, `source`, `reason?` |
 | `TenantOffboarded` | RP-C3 (post-export-confirmed delete) | `tenant_id`, `realm`, `export_s3_key`, `offboarded_at` |
 | `TenantReactivated` | RP-10 (dedicated-strategy reactivate) | `tenant_id`, `realm`, `source`, `reason?` |

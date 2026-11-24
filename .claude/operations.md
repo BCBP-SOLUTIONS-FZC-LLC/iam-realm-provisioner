@@ -162,7 +162,7 @@ Grafana "IAM — Realm Provisioner": provision throughput/success by kind, conve
 | `KEYCLOAK_TIMEOUT_MS` | `8000` (as `8s` in `.env-example`) | Per-operation timeout budget |
 | `BAO_ADDR` | e.g. `https://openbao.iam.svc.cluster.local:8200` | OpenBao — Kubernetes auth (pod ServiceAccount token) |
 | `BAO_AUTH_ROLE` / `BAO_KV_MOUNT` / `BAO_IDP_PATH_PREFIX` / `BAO_KEYCLOAK_ADMIN_PATH` | `iam-realm-provisioner` / `secret` / `iam/realm-provisioner/idp` / `iam/realm-provisioner/keycloak-admin` | |
-| `SHARED_TRIAL_REALM` / `REALM_TEMPLATE_VERSION` | `trial` / `v1` | Shared trial realm name + active dedicated-realm template version |
+| `SHARED_TRIAL_REALM` / `REALM_TEMPLATE_VERSION` | `trial` / `v1` | Shared trial realm name + active dedicated-realm template version. `SHARED_TRIAL_REALM` must equal Org & Membership's setting in the same environment |
 | `WEB_APP_BASE_URL` / `WEB_APP_EXTRA_BASE_URLS` / `WEB_CLIENT_ID` | `https://app.bcbpsolutions.com` / `""` / `tender-web` | `tender-web`'s redirect URIs and email links; read by the server and the reconciler (`realm-converge`). Dev: `https://app.dev.bcbpsolutions.com` |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_STARTTLS` / `SMTP_SSL` / `SMTP_FROM` / `SMTP_FROM_DISPLAY_NAME` / `SMTP_REPLY_TO` / `SMTP_USER` / `SMTP_PASSWORD` | unset / `587` / `true` / `false` / — | Every tenant realm's `smtpServer` (SES in AWS, set at deploy time). Unset `SMTP_HOST` = unmanaged + startup WARN; a partial setting fails startup; `SMTP_PASSWORD` via `envFromSecretOptional` |
 | `KEYCLOAK_LOGIN_THEME` / `KEYCLOAK_EMAIL_THEME` | empty | Tenant realms' login/email theme names (empty = Keycloak default) |
