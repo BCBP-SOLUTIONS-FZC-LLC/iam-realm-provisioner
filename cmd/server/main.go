@@ -350,6 +350,8 @@ func main() {
 		tenantRealmRepo, idempotencyRepo, keycloakAdmin, tokenServiceClient, txRunner, pendingAuditRepo, sharedRealm, nil,
 	).WithLogger(log).WithConvertTimeout(envDuration("CONVERT_TIMEOUT", service.DefaultConvertTimeout)).
 		WithWebEntry(webClient.BaseURLs[0], webClient.ClientID).
+		// RP-3's welcome emails wait for O&M's PUB-1 to name the new realm (RP-D27).
+		WithWorkspaceResolver(orgMembershipClient, envDuration("CONVERT_EMAIL_REALM_SWITCH_WAIT", service.DefaultRealmSwitchWait), 0).
 		WithRealmOwners(sysRealmRepo).
 		WithShardLoads(sysRealmRepo)
 	lifecycleSvc := service.NewLifecycleService(
@@ -717,7 +719,7 @@ func validateRequiredEnv(appEnv string) {
 	reqs := []req{
 		{"KEYCLOAK_BASE_URL", true, "Keycloak Admin API base URL — RP-INV-1's sole seam"},
 		{"KEYCLOAK_ADMIN_CLIENT_SECRET", true, "Keycloak admin service-account credential (OpenBao via ESO in prod)"},
-		{"ORG_MEMBERSHIP_BASE_URL", true, "Org & Membership base URL — I-8 residual-MFA check"},
+		{"ORG_MEMBERSHIP_BASE_URL", true, "Org & Membership base URL — I-8 residual-MFA check, PUB-1 before RP-3 welcome emails"},
 		{"TOKEN_SERVICE_BASE_URL", true, "Token Service base URL — TS-1/TS-4 mint/rotate handshake (§2.5, RP-17)"},
 		{"SNS_TOPIC_TENANT_ARN", true, "iam-tenant-events topic ARN; events queue in outbox but never publish without it"},
 		{"GLUE_REGISTRY_TENANT_NAME", true, "iam-tenant-events Glue registry name; NoopCodec (plain JSON) used without it"},

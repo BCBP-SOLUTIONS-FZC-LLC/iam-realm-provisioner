@@ -7,8 +7,7 @@ env:
   OTEL_TRACES_SAMPLER_RATIO: "1.0"   # full sampling in dev
   DOCS_ENABLED: "true"
   # The web app's dev host (tender-web redirect URIs, email links; RP-3 of
-  # the web-shell IAM-screens request). Staging keeps the base default until
-  # its host is known.
+  # the web-shell IAM-screens request). values-staging.yaml sets staging's.
   WEB_APP_BASE_URL: "https://app.dev.bcbpsolutions.com"
 
 # CD-19: Commercial domain callers admitted in dev for integration testing.

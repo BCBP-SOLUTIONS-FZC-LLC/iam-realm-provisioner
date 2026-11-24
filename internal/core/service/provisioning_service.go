@@ -69,6 +69,15 @@ type ProvisioningService struct {
 	inflight sync.WaitGroup
 	trackMu  sync.Mutex
 	draining bool
+	// drained is closed when Drain begins (made lazily by drainSignal), so
+	// a welcome-email wait stops at shutdown and sends at once.
+	drained chan struct{}
+
+	// workspaces is O&M's PUB-1, which RP-3 waits on before the welcome
+	// emails (WithWorkspaceResolver, RP-D27). nil sends them at once.
+	workspaces port.WorkspaceResolver
+	switchWait time.Duration
+	switchPoll time.Duration
 
 	// webBaseURL and webClientID build the link at the end of the verify and
 	// invitation emails (WithWebEntry). Empty webBaseURL = no link.
@@ -151,7 +160,12 @@ func (s *ProvisioningService) WithShardLoads(l port.ShardLoads) *ProvisioningSer
 // reconcile).
 func (s *ProvisioningService) Drain(ctx context.Context) error {
 	s.trackMu.Lock()
-	s.draining = true
+	if !s.draining {
+		s.draining = true
+		if s.drained != nil {
+			close(s.drained)
+		}
+	}
 	s.trackMu.Unlock()
 	done := make(chan struct{})
 	go func() { s.inflight.Wait(); close(done) }()
@@ -179,6 +193,80 @@ func (s *ProvisioningService) workspaceLink(slug string) *port.ActionLink {
 		return nil
 	}
 	return &port.ActionLink{ClientID: s.webClientID, RedirectURI: s.webBaseURL + "/t/" + url.PathEscape(slug) + "/"}
+}
+
+// DefaultRealmSwitchWait bounds how long RP-3's welcome emails wait for
+// PUB-1 to name the new realm, and DefaultRealmSwitchPoll is how often it is
+// asked. O&M usually switches within seconds of the commit; past the wait
+// the emails go anyway (the link stays valid for days).
+const (
+	DefaultRealmSwitchWait = 5 * time.Minute
+	DefaultRealmSwitchPoll = 2 * time.Second
+)
+
+// WithWorkspaceResolver makes RP-3 send its welcome emails only once
+// Org & Membership's PUB-1 resolves the workspace slug to the new dedicated
+// realm (RP-D27): the emailed link ends on /t/<slug>/, which the web shell
+// resolves through PUB-1, so a link clicked before O&M has processed
+// TenantRealmReady would otherwise open the old trial realm, where the user
+// no longer exists. wait and poll <= 0 take the defaults. Returns s for
+// chaining.
+func (s *ProvisioningService) WithWorkspaceResolver(r port.WorkspaceResolver, wait, poll time.Duration) *ProvisioningService {
+	if wait <= 0 {
+		wait = DefaultRealmSwitchWait
+	}
+	if poll <= 0 {
+		poll = DefaultRealmSwitchPoll
+	}
+	s.workspaces, s.switchWait, s.switchPoll = r, wait, poll
+	return s
+}
+
+// drainSignal returns a channel closed once Drain has begun.
+func (s *ProvisioningService) drainSignal() <-chan struct{} {
+	s.trackMu.Lock()
+	defer s.trackMu.Unlock()
+	if s.drained == nil {
+		s.drained = make(chan struct{})
+		if s.draining {
+			close(s.drained)
+		}
+	}
+	return s.drained
+}
+
+// awaitWorkspaceRealm returns once PUB-1 resolves slug to realm, once
+// switchWait is spent, or once shutdown begins, whichever is first. The
+// caller sends the emails in every case: the wait only keeps a link clicked
+// at once from reaching the old realm, and an email sent late beats none.
+func (s *ProvisioningService) awaitWorkspaceRealm(ctx context.Context, op, realm string, tenantID uuid.UUID, slug string) {
+	if s.workspaces == nil || slug == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.switchWait)
+	defer cancel()
+	drained := s.drainSignal()
+	tick := time.NewTicker(s.switchPoll)
+	defer tick.Stop()
+	for {
+		got, err := s.workspaces.ResolveWorkspaceRealm(ctx, slug)
+		if err == nil && got == realm {
+			return
+		}
+		select {
+		case <-tick.C:
+		case <-drained:
+			s.log.InfoContext(ctx, op+": shutting down, sending the welcome emails without waiting for PUB-1", "tenant_id", tenantID, "realm", realm)
+			return
+		case <-ctx.Done():
+			fields := []any{"tenant_id", tenantID, "realm", realm, "pub1_realm", got, "wait", s.switchWait.String()}
+			if err != nil {
+				fields = append(fields, "error", err.Error())
+			}
+			s.log.WarnContext(ctx, op+": PUB-1 still does not name the new realm, sending the welcome emails anyway", fields...)
+			return
+		}
+	}
 }
 
 // MigratedUserLifespan is how long the welcome link emailed to a user moved
@@ -224,15 +312,20 @@ func (s *ProvisioningService) emailMigratedUsers(ctx context.Context, op, realm 
 // would otherwise outlive its 30s request deadline after committing).
 // Tracked by inflight, so Drain waits for it at shutdown.
 //
-// Once shutdown has begun the emails are sent in the caller instead (the
-// pod is going away; a goroutine would be cut off unseen).
-func (s *ProvisioningService) emailMigratedUsersAsync(ctx context.Context, op, realm string, tenantID uuid.UUID, slug string) {
+// awaitRealm first waits for PUB-1 to name realm (awaitWorkspaceRealm).
+//
+// Once shutdown has begun the emails are sent in the caller instead, with
+// no wait (the pod is going away; a goroutine would be cut off unseen).
+func (s *ProvisioningService) emailMigratedUsersAsync(ctx context.Context, op, realm string, tenantID uuid.UUID, slug string, awaitRealm bool) {
 	if !s.track() {
 		s.emailMigratedUsers(ctx, op, realm, tenantID, slug)
 		return
 	}
 	go func() {
 		defer s.inflight.Done()
+		if awaitRealm {
+			s.awaitWorkspaceRealm(ctx, op, realm, tenantID, slug)
+		}
 		s.emailMigratedUsers(ctx, op, realm, tenantID, slug)
 	}()
 }
@@ -1178,7 +1271,7 @@ func (s *ProvisioningService) convertClaimed(ctx context.Context, idempotencyKey
 	if err := s.idempotency.Complete(ctx, idempotencyKey, body); err != nil {
 		s.log.WarnContext(ctx, "convert: idempotency complete failed", "tenant_id", tenantID, "error", err.Error())
 	}
-	s.emailMigratedUsersAsync(ctx, "convert", realmName, tenantID, slug)
+	s.emailMigratedUsersAsync(ctx, "convert", realmName, tenantID, slug, true)
 	return result, nil
 }
 
@@ -1404,7 +1497,10 @@ func (s *ProvisioningService) RevertConversion(ctx context.Context, idempotencyK
 	if err := s.idempotency.Complete(ctx, idempotencyKey, body); err != nil {
 		s.log.WarnContext(ctx, "revert_conversion: idempotency complete failed", "tenant_id", tenantID, "error", err.Error())
 	}
-	s.emailMigratedUsersAsync(ctx, "revert_conversion", s.sharedRealm, tenantID, revertSlug)
+	// No PUB-1 wait: O&M does not move PUB-1 back to the shared realm on
+	// TrialReactivated (LLD §16 open item RP-14), so the wait could only
+	// time out.
+	s.emailMigratedUsersAsync(ctx, "revert_conversion", s.sharedRealm, tenantID, revertSlug, false)
 	return result, nil
 }
 

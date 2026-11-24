@@ -6,6 +6,11 @@ This service has never been deployed to any environment — there is no released
 
 ## [Unreleased]
 
+### Fixed (2026-11-24 — welcome emails wait for PUB-1; web-shell ask 1; LLD rev 1.53)
+
+- **RP-3's welcome emails go out only once PUB-1 names the new realm** (RP-D27). The link ends on `/t/<slug>/`, which the web shell resolves through Org & Membership's PUB-1, and O&M switches PUB-1 to `tenant-<slug>` only when it processes `TenantRealmReady`, a few seconds after the commit. A user who clicked at once landed on the old `trial` realm, where they no longer exist. The background email goroutine now polls PUB-1 (new `port.WorkspaceResolver`, `orgmembership.Client.ResolveWorkspaceRealm`, every 2s) and sends when it answers the new realm; after `CONVERT_EMAIL_REALM_SWITCH_WAIT` (new, default `5m`), or once shutdown begins, it sends anyway. RP-4 does not wait: O&M never moves PUB-1 back to `trial` after a revert (LLD open item RP-14, for O&M).
+- **Staging web host:** `values-staging.yaml` sets `WEB_APP_BASE_URL=https://app.staging.bcbpsolutions.com` (it fell back to production's host for email links and `tender-web`'s redirect URIs). Same pattern as dev and the host commercial-billing-service's staging uses; to be confirmed by the staging DNS owner.
+
 ### Fixed (2026-11-24 — realm gaps G-2, G-3, G-5; web-shell IAM-screens asks RP-1..RP-4; LLD rev 1.52)
 
 - **G-3: RP-3 no longer signs out every trial tenant.** `Convert` called `ForceLogoutRealm("trial")`, which logged out every user in the shared realm whenever any tenant converted. Now `MigrateUser` signs out only the user it moves, right before deleting them from the source realm, so a migration that fails earlier signs nobody out. `KeycloakAdmin.ForceLogoutRealm` had no other caller and is removed; its `op="force_logout_realm"` series stop.

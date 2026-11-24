@@ -281,6 +281,9 @@ env:
   # RP-3 conversion runs detached from the 30s request deadline (callers get
   # 409 operation_in_progress and retry with the same key); this bounds it.
   CONVERT_TIMEOUT: "10m"
+  # RP-3's welcome emails wait for O&M's PUB-1 to resolve the workspace slug
+  # to the new realm, at most this long, then go anyway (LLD RP-D27).
+  CONVERT_EMAIL_REALM_SWITCH_WAIT: "5m"
   # Reconciler CronJobs have no /metrics listener: each run pushes its
   # metrics here, grouped by cronjob (cmd/reconciler pushMetrics). Empty =
   # no push, so reconciler counters and the alerts built on them are dark.

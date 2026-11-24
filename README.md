@@ -4,7 +4,7 @@ The Realm Provisioner Service — the **single writer to the Keycloak Admin API*
 
 **Repository:** `github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner`
 **Module:** Go 1.26.11 · private module · deployed as three binaries from one image (`cmd/server`, `cmd/reconciler`, `cmd/migrate`)
-**Design:** Refines the IAM HLD (`IAM HLD v1.42`, §5.2); LLD **v1.52 Approved** (`docs/lld/iam-lld-realm-provisioner-service.md`)
+**Design:** Refines the IAM HLD (`IAM HLD v1.42`, §5.2); LLD **v1.53 Approved** (`docs/lld/iam-lld-realm-provisioner-service.md`)
 
 ---
 
@@ -166,7 +166,7 @@ iam-realm-provisioner/
 │   ├── asyncapi.yaml                  # AsyncAPI 3.0 — iam-tenant-events (9 published) + 3 inbound SQS channels + 3 downstream Commercial consumer queue references (CD-26)
 │   └── embed.go                       # //go:embed asyncapi.yaml — served from the compiled binary, no source tree in the image
 ├── deploy/                            # Helm chart, AWS IAM policy, OpenBao policy, Prometheus alerts, Keycloak realm template
-├── docs/lld/                          # LLD v1.52
+├── docs/lld/                          # LLD v1.53
 ├── docs/observability/                # Observability Standard implementation, generated metric registry, metric migration history, per-alert runbooks
 ├── docs/runbook.md                    # Operator procedures for the headline incident scenarios (§24)
 ├── docs/runbook-schema-registry.md    # Schema-governance operator runbook (shared iam-tenant-events registry)
@@ -684,7 +684,8 @@ Coverage is measured over `./cmd/...`, `./internal/...`, `./pkg/...` (`COVER_PKG
 | `REALM_TEMPLATE_VERSION` | `v1` | `v1` | Active dedicated-realm template version |
 | `BAO_ADDR` | `http://localhost:8210` | — | OpenBao address — Kubernetes auth (pod ServiceAccount token) |
 | `BAO_AUTH_ROLE` / `BAO_KV_MOUNT` / `BAO_IDP_PATH_PREFIX` / `BAO_KEYCLOAK_ADMIN_PATH` | `iam-realm-provisioner` / `secret` / `iam/realm-provisioner/idp` / `iam/realm-provisioner/keycloak-admin` | same | OpenBao path/mount wiring |
-| `ORG_MEMBERSHIP_BASE_URL` | `http://localhost:8082` | — | **Required outside dev.** O&M client — I-8 residual-MFA check |
+| `ORG_MEMBERSHIP_BASE_URL` | `http://localhost:8082` | — | **Required outside dev.** O&M client — I-8 residual-MFA check, and PUB-1 before RP-3's welcome emails |
+| `CONVERT_EMAIL_REALM_SWITCH_WAIT` | `5m` | — | How long RP-3's welcome emails wait for O&M's PUB-1 to name the new realm before going anyway (RP-D27) |
 | `ORG_MEMBERSHIP_TIMEOUT_MS` | `5s` | `5s` | O&M HTTP client per-request timeout — Go `time.ParseDuration` string (e.g. `5s`, `30s`); a bare integer parses as an error and silently falls back to the default (`_MS` suffix in the name is legacy) |
 | `TOKEN_SERVICE_BASE_URL` | `http://localhost:8083` | — | **Required outside dev.** Token Service client — TS-1/TS-4 mint/rotate handshake (§2.5), required for every RP-1/RP-2/RP-3/RP-4 call and RP-17; no optional-degrade path (unlike `ORG_MEMBERSHIP_BASE_URL`'s reconciler-only usage) |
 | `REALM_EXPORT_BUCKET` / `REALM_EXPORT_KMS_KEY` | `iam-realm-exports` / — | `iam-realm-exports` / — | Offboarding export target |

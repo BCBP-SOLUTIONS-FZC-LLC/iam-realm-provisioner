@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	neturl "net/url"
 	"time"
 
 	"github.com/google/uuid"
@@ -46,6 +47,7 @@ type Client struct {
 
 var _ port.OrgMembershipClient = (*Client)(nil)
 var _ port.SubscriptionLapseReader = (*Client)(nil)
+var _ port.WorkspaceResolver = (*Client)(nil)
 
 // New constructs a Client calling O&M's internal API at baseURL.
 // timeout is the per-request deadline (ORG_MEMBERSHIP_TIMEOUT_MS env var in
@@ -169,4 +171,41 @@ func (c *Client) ListLapsedSubscriptions(ctx context.Context) ([]port.LapsedSubs
 		}
 	}
 	return out, nil
+}
+
+// publicResolveResponse is the subset of O&M's PUB-1 PublicTenantResolveResponse
+// this client reads (its dto.go): {"found":false} for no match.
+type publicResolveResponse struct {
+	Found bool   `json:"found"`
+	Realm string `json:"realm"`
+}
+
+// ResolveWorkspaceRealm calls O&M's PUB-1
+// GET /api/v1/public/tenants/resolve?identifier=<slug> — the same anonymous
+// lookup the web shell makes before a sign-in to /t/<slug>/ — and returns
+// the realm it names, or "" when it finds no workspace. RP-3 waits on it
+// before the welcome emails (LLD RP-D27). The route takes no identity
+// headers.
+func (c *Client) ResolveWorkspaceRealm(ctx context.Context, slug string) (string, error) {
+	u := c.baseURL + "/api/v1/public/tenants/resolve?identifier=" + neturl.QueryEscape(slug)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, http.NoBody)
+	if err != nil {
+		return "", err
+	}
+	resp, err := c.http.Do(req) //nolint:bodyclose // closed via the shared httpx.CloseBody helper below, which the linter's cross-package analysis doesn't trace
+	if err != nil {
+		return "", domain.NewError(domain.ErrOrgMembershipUnavailable, "org membership unavailable").WithDetails(map[string]any{"error": err.Error()})
+	}
+	defer httpx.CloseBody(c.log, resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("orgmembership: unexpected status %d from PUB-1", resp.StatusCode)
+	}
+	var body publicResolveResponse
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return "", fmt.Errorf("orgmembership: decode PUB-1 response: %w", err)
+	}
+	if !body.Found {
+		return "", nil
+	}
+	return body.Realm, nil
 }

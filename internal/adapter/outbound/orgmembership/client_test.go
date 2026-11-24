@@ -436,3 +436,37 @@ func TestListLapsedSubscriptions_BodyCloseFailureIsLoggedNotPropagated(t *testin
 	require.NotNil(t, warned, "a Close failure must be logged via Warn")
 	assert.Contains(t, warned["error"], "simulated close failure")
 }
+
+func TestResolveWorkspaceRealm(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		status    int
+		body      string
+		wantRealm string
+		wantErr   bool
+	}{
+		{"found", http.StatusOK, `{"found":true,"realm":"tenant-acme","strategy":"dedicated"}`, "tenant-acme", false},
+		{"not found", http.StatusOK, `{"found":false}`, "", false},
+		{"unavailable", http.StatusServiceUnavailable, `{}`, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotPath, gotIdentifier, gotTenantHeader string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotPath, gotIdentifier, gotTenantHeader = r.URL.Path, r.URL.Query().Get("identifier"), r.Header.Get("x-tenant-id")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+			realm, err := New(srv.URL, time.Second, noopLogger{}).ResolveWorkspaceRealm(context.Background(), "acme co")
+			assert.Equal(t, "/api/v1/public/tenants/resolve", gotPath)
+			assert.Equal(t, "acme co", gotIdentifier, "the slug is query-escaped and arrives intact")
+			assert.Empty(t, gotTenantHeader, "PUB-1 is anonymous")
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantRealm, realm)
+		})
+	}
+}
