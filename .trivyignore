@@ -11,13 +11,13 @@ DLA-4792-1
 # distrusted Comodo "AAA Certificate Services" and "emSign ECC Root CA - G3"
 # roots). gcr.io/distroless/static-debian12:nonroot does not yet ship the
 # fixed package; the Dockerfile's pinned digest is already the latest
-# upstream (checked 2026-10-21). The exposure itself is closed: the Dockerfile
+# upstream (checked 2026-11-24). The exposure itself is closed: the Dockerfile
 # copies the builder's patched deb12u2 bundle over distroless's
 # /etc/ssl/certs/ca-certificates.crt — Trivy still reports the finding only
 # because it reads distroless's dpkg status metadata. The expiry forces a
 # re-check: remove this entry, the Dockerfile's bundle COPY, and bump the
 # runtime digest once distroless ships deb12u2.
-DLA-4845-1 exp:2026-11-21
+DLA-4845-1 exp:2026-12-24
 
 # DLA-4854-1: tzdata 2026b-0+deb12u1 → 2026e-0+deb12u1, a timezone-database
 # refresh (Trivy: UNKNOWN; the CI gate fails on UNKNOWN). Same package and
