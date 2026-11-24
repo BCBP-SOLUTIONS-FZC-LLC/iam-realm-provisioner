@@ -90,10 +90,15 @@ func (a *Admin) createPlatformRealm(ctx context.Context, tok, realmName string) 
 // platform_operator role, realm-wide OTP requirement, and short sessions.
 // Every step is idempotent so a re-run on an already-correct realm is a no-op.
 func (a *Admin) convergePlatformRealm(ctx context.Context, tok, realmName string) error {
-	if _, err := a.client.CreateRealmRole(ctx, tok, realmName, gocloak.Role{
-		Name: gocloak.StringP(domain.PlatformOperatorRoleName),
-	}); err != nil && !isConflict(err) {
-		return wrapErr("ensure_platform_realm: create_role", err)
+	for _, roleName := range []string{
+		domain.PlatformOperatorRoleName,
+		domain.PCIOwnerReviewerRoleName,
+	} {
+		if _, err := a.client.CreateRealmRole(ctx, tok, realmName, gocloak.Role{
+			Name: gocloak.StringP(roleName),
+		}); err != nil && !isConflict(err) {
+			return wrapErr("ensure_platform_realm: create_role "+roleName, err)
+		}
 	}
 	if err := a.enforceOTPForAll(ctx, tok, realmName); err != nil {
 		return err

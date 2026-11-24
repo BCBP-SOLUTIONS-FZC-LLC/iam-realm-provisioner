@@ -6,6 +6,11 @@ This service has never been deployed to any environment — there is no released
 
 ## [Unreleased]
 
+### Changed (2026-11-24 — A-10(a) pci_owner_reviewer role; OP-G1 deployment status)
+
+- **A-10(a): `pci_owner_reviewer` realm role added to `bcbp-platform`.** `EnsurePlatformRealm` (`internal/adapter/outbound/keycloak/admin_platform_realm.go`) now converges two roles on every startup: `platform_operator` (existing) and `pci_owner_reviewer` (new). New domain constant `PCIOwnerReviewerRoleName = "pci_owner_reviewer"` in `internal/core/domain/roles.go`. AuthZ Enrichment already forwards all platform-realm roles in `x-tenant-roles`; Billing gates `POST /api/v1/operator/billing/provider-certifications/:id/review` (B-O17) on the role being present. The role will be created automatically on the next startup in every environment (idempotent). **Granting it to named PCI members is a manual IAM step, pending BL-OQ-26.** LLD rev 1.52.
+- **OP-G1 deployment status documented (§12.3).** Code is complete (PR #60, rev 1.51). Deployment to dev → staging → prod is a pending ops step — no further code change required. After each deploy, operator user accounts must be created by hand in `bcbp-platform` and granted `platform_operator`.
+
 ### Changed (2026-11-19 — operator platform realm enabled, CD-52 OP-G1)
 
 - `PLATFORM_REALM_NAME: "bcbp-platform"` is set in the chart's base values, so every environment's server creates and converges the operator platform realm at startup (`EnsurePlatformRealm`, LLD §12.3): `platform_operator` role, realm-wide OTP, short sessions. Issuer `https://auth.bcbpsolutions.com/realms/bcbp-platform`, for AuthZ Enrichment's `OPERATOR_REALM_ISSUER` (OP-G3) and platform edge's gateway provider (OP-G2). No code change; the service account already holds master `create-realm`.
