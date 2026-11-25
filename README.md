@@ -4,7 +4,7 @@ The Realm Provisioner Service — the **single writer to the Keycloak Admin API*
 
 **Repository:** `github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner`
 **Module:** Go 1.26.11 · private module · deployed as three binaries from one image (`cmd/server`, `cmd/reconciler`, `cmd/migrate`)
-**Design:** Refines the IAM HLD (`IAM HLD v1.42`, §5.2); LLD **v1.54 Approved** (`docs/lld/iam-lld-realm-provisioner-service.md`)
+**Design:** Refines the IAM HLD (`IAM HLD v1.42`, §5.2); LLD **v1.55 Approved** (`docs/lld/iam-lld-realm-provisioner-service.md`)
 
 ---
 
@@ -76,6 +76,8 @@ Every mutating endpoint below marked "required" enforces `RequireIdempotencyKey`
 | RP-14 | `POST /tenants/:id/suspend` | required | Emergency operator-triggered lockout — disables the dedicated realm (or just that tenant's shared-realm users). Effect-only; never touches subscription-status fields. Reversible via RP-10. Emits `TenantSuspended{source:"operator"}`. |
 
 RP-13 and RP-14 additionally require `RequireOperatorRole()` — `platform_operator` in `x-tenant-roles` — checked at the handler as defense-in-depth on top of network isolation.
+
+**Platform realm roles** (created automatically in `bcbp-platform` by `EnsurePlatformRealm` on every startup): `platform_operator` (operator access to RP-13/RP-14 and the full operator route surface) and `pci_owner_reviewer` (permits review of provider certifications via Billing's B-O17; granted only to members named by the PCI owner group, BL-OQ-26).
 
 **RP-9's route param note:** the frozen §25 path spells the segment `:uid`, but Gin requires one wildcard capture name per path position across sibling routes sharing a prefix, and RP-15/RP-16 already use `:keycloak_user_id` there — so RP-9 was registered with `:keycloak_user_id` too. Internal routing detail only; the URL a caller hits is unchanged.
 
@@ -166,7 +168,7 @@ iam-realm-provisioner/
 │   ├── asyncapi.yaml                  # AsyncAPI 3.0 — iam-tenant-events (9 published) + 3 inbound SQS channels + 3 downstream Commercial consumer queue references (CD-26)
 │   └── embed.go                       # //go:embed asyncapi.yaml — served from the compiled binary, no source tree in the image
 ├── deploy/                            # Helm chart, AWS IAM policy, OpenBao policy, Prometheus alerts, Keycloak realm template
-├── docs/lld/                          # LLD v1.54
+├── docs/lld/                          # LLD v1.55
 ├── docs/observability/                # Observability Standard implementation, generated metric registry, metric migration history, per-alert runbooks
 ├── docs/runbook.md                    # Operator procedures for the headline incident scenarios (§24)
 ├── docs/runbook-schema-registry.md    # Schema-governance operator runbook (shared iam-tenant-events registry)
@@ -710,7 +712,7 @@ Coverage is measured over `./cmd/...`, `./internal/...`, `./pkg/...` (`COVER_PKG
 | **Per-tenant IdP secrets** | OpenBao KV v2 at `secret/data/iam/realm-provisioner/idp/<tenant_id>/<idp_alias>`, fully derivable from the `keycloak_idp_configs` row — no reference/pointer is ever stored in Postgres. RP-7 (remove IdP) deletes both the Keycloak IdP config and the OpenBao KV entry. |
 | **Network isolation** | Every route under `/api/v1/internal/*` except `/healthz`/`/readyz`/`/asyncapi`/`/asyncapi.yaml` is mesh-only mTLS. `RequireSystemRole` is defense-in-depth — NetworkPolicy + mesh mTLS is primary. `/metrics` on its own dedicated port, monitoring-namespace-only. |
 | **Input validation** | Fail-fast single-error (not collect-all); `strategy ∈ {shared, dedicated}`, `protocol ∈ {saml, oidc}`; `Idempotency-Key` non-empty ≤ 256 chars; IdP `config` validated by the §11.6 checklist **before** any Keycloak write; `setting_key` allow-listed. No secret material is ever accepted into or stored in Postgres. |
-| **Authorization matrix** | RP-1..RP-10/12/15/16/17: internal system principal only (mesh peer). RP-11: internal system principal, incl. O&M/operator tooling. RP-13/RP-14: `platform_operator` only. RP makes no end-user authorization decision — that's AuthZ Enrichment's job. |
+| **Authorization matrix** | RP-1..RP-10/12/15/16/17: internal system principal only (mesh peer). RP-11: internal system principal, incl. O&M/operator tooling. RP-13/RP-14: `platform_operator` only. `pci_owner_reviewer` is a platform-realm role checked by Billing (B-O17), not by this service's own routes. RP makes no end-user authorization decision — that's AuthZ Enrichment's job. |
 | **RLS** | `FORCE ROW LEVEL SECURITY` + `REVOKE ALL FROM PUBLIC` on the 6 tenant-scoped tables; only the `BYPASSRLS` role `realm_provisioner_migrator` can bypass, and the app role is actively stripped of `BYPASSRLS` if ever found set. |
 | **§11.6 IdP region-portability checklist** | CRITICAL checks block with `400`; WARN checks require a recorded acknowledgement (admin `user_id` + timestamp) or `422`. Exists specifically so a customer-supplied IdP configuration can never pin the platform to a region ahead of a future cross-region migration. |
 | **Cross-tenant admin access** | Requires `realm_provisioner_migrator` (`BYPASSRLS`), never the app role. A third role, `admin_readonly` (`NOLOGIN BYPASSRLS`), exists purely for compliance/support `SELECT`s and is never used by application code. |

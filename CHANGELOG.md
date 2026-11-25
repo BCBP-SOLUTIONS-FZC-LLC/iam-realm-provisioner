@@ -6,14 +6,19 @@ This service has never been deployed to any environment — there is no released
 
 ## [Unreleased]
 
-### Changed (2026-11-25 — `TrialReactivated.reason`; LLD rev 1.54)
+### Changed (2026-11-25 — `TrialReactivated.reason`; LLD rev 1.55)
 
 - **`TrialReactivated` now carries `reason`:** `trial_reactivation` from RP-10, `conversion_revert` from RP-4 (RP-D28). Org & Membership asked for it (iam-org-membership #68) so that a revert puts the tenant back on trial without spending the TRIAL-5 reactivation cap and clears its paid markers. Additive: optional in `internal/eventschema/trial_reactivated.json` and `api/asyncapi.yaml`, always sent. Agreed with O&M at the same time: `new_trial_ends_at` is the authoritative trial end date, stored by O&M as sent (RP-D29, iam-org-membership #70), and `SHARED_TRIAL_REALM` must match O&M's setting in each environment. **Deploy step:** register the changed schema definition in Glue (`make schema-register`) before this version starts; the server resolves each produced schema by definition at startup and refuses to start on an unregistered one.
 
-### Fixed (2026-11-24 — welcome emails wait for PUB-1; web-shell ask 1; LLD rev 1.53)
+### Fixed (2026-11-24 — welcome emails wait for PUB-1; web-shell ask 1; LLD rev 1.54)
 
 - **RP-3's and RP-4's welcome emails go out only once PUB-1 names the realm the users moved to** (RP-D27). The link ends on `/t/<slug>/`, which the web shell resolves through Org & Membership's PUB-1, and O&M switches PUB-1 to `tenant-<slug>` only when it processes `TenantRealmReady`, a few seconds after the commit. A user who clicked at once landed on the old `trial` realm, where they no longer exist. The background email goroutine now polls PUB-1 (new `port.WorkspaceResolver`, `orgmembership.Client.ResolveWorkspaceRealm`, every 2s) and sends when it answers the new realm; after `CONVERT_EMAIL_REALM_SWITCH_WAIT` (new, default `5m`), or once shutdown begins, it sends anyway. RP-4 (revert) waits the same way for PUB-1 to name the shared realm again, which O&M now does when it projects `TrialReactivated` (iam-org-membership #67; LLD §16 RP-14, resolved).
 - **Staging web host:** `values-staging.yaml` sets `WEB_APP_BASE_URL=https://app.staging.bcbpsolutions.com` (it fell back to production's host for email links and `tender-web`'s redirect URIs). Same pattern as dev and the host commercial-billing-service's staging uses; to be confirmed by the staging DNS owner.
+
+### Changed (2026-11-24 — A-10(a) pci_owner_reviewer role; OP-G1 deployment status; LLD rev 1.53)
+
+- **A-10(a): `pci_owner_reviewer` realm role added to `bcbp-platform`.** `EnsurePlatformRealm` (`internal/adapter/outbound/keycloak/admin_platform_realm.go`) now converges two roles on every startup: `platform_operator` (existing) and `pci_owner_reviewer` (new). New domain constant `PCIOwnerReviewerRoleName = "pci_owner_reviewer"` in `internal/core/domain/roles.go`. AuthZ Enrichment already forwards all platform-realm roles in `x-tenant-roles`; Billing gates `POST /api/v1/operator/billing/provider-certifications/:id/review` (B-O17) on the role being present. The role will be created automatically on the next startup in every environment (idempotent). **Granting it to named PCI members is a manual IAM step, pending BL-OQ-26.** LLD rev 1.53.
+- **OP-G1 deployment status documented (§12.3).** Code is complete (PR #60, rev 1.51). Deployment to dev → staging → prod is a pending ops step — no further code change required. After each deploy, operator user accounts must be created by hand in `bcbp-platform` and granted `platform_operator`.
 
 ### Fixed (2026-11-24 — realm gaps G-2, G-3, G-5; web-shell IAM-screens asks RP-1..RP-4; LLD rev 1.52)
 

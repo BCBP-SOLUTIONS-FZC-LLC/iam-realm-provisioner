@@ -619,9 +619,9 @@ components:
       properties:
         tenant_id: { type: string, format: uuid }
         new_trial_ends_at: { type: string, format: date-time }
-        # Rev 1.54 (additive, always sent): RP-10 sends trial_reactivation,
+        # Rev 1.55 (additive, always sent): RP-10 sends trial_reactivation,
         # RP-4 sends conversion_revert. Optional in the schema so an event
-        # emitted before rev 1.54 still validates.
+        # emitted before rev 1.55 still validates.
         reason: { type: string, enum: [trial_reactivation, conversion_revert] }
 
     TenantSuspendedPayload:
