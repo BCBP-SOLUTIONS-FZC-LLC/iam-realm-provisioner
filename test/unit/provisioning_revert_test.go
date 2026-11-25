@@ -75,6 +75,7 @@ func TestRevertConversion_Success(t *testing.T) {
 
 	require.Len(t, pub.events, 1)
 	assert.Equal(t, domain.EventTrialReactivated, pub.events[0].Type)
+	assert.Equal(t, domain.TrialReactivatedReasonConversionRevert, pub.events[0].Data.(domain.TrialReactivatedPayload).Reason, "O&M tells a revert from a reactivation by it")
 }
 
 // §2.5/RP-17: RevertConversion deletes the dedicated realm (and the

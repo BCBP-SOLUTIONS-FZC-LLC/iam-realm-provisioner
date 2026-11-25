@@ -15,6 +15,13 @@
     "new_trial_ends_at": {
       "type": "string",
       "format": "date-time"
+    },
+    "reason": {
+      "type": "string",
+      "enum": [
+        "trial_reactivation",
+        "conversion_revert"
+      ]
     }
   }
 }

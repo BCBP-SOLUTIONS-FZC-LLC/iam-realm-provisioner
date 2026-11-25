@@ -208,7 +208,7 @@ func (s *LifecycleService) Reactivate(ctx context.Context, idempotencyKey string
 			ends := newTrialEndsAt.UTC().Format(time.RFC3339)
 			return pub.Enqueue(ctx, &domain.Event{
 				Type: domain.EventTrialReactivated, TenantID: tenantID,
-				Data: domain.TrialReactivatedPayload{TenantID: tenantID, NewTrialEndsAt: ends},
+				Data: domain.TrialReactivatedPayload{TenantID: tenantID, NewTrialEndsAt: ends, Reason: domain.TrialReactivatedReasonReactivation},
 			})
 		}
 		return pub.Enqueue(ctx, &domain.Event{

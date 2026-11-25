@@ -5,6 +5,12 @@
 
 env:
   APP_ENV: "staging"
+  # The web app's staging host (tender-web redirect URIs, email links; RP-3
+  # of the web-shell IAM-screens request). Without it staging fell back to
+  # production's host. Follows the dev pattern (app.dev.…) and matches
+  # commercial-billing-service's staging TENANT_APP_BASE_URL; confirm with
+  # the staging DNS/deployment owner before the first staging deploy.
+  WEB_APP_BASE_URL: "https://app.staging.bcbpsolutions.com"
 
 # CD-19: Billing commercial caller access + Istio ALLOW policy.
 # Both flags are true in staging once the Billing SA exists and Istio is

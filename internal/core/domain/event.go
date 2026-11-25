@@ -127,11 +127,20 @@ type TrialExpiredPayload struct {
 }
 
 // TrialReactivatedPayload is the frozen payload for TrialReactivated (§25,
-// §7.5) — emitted by RP-10 (trial branch).
+// §7.5) — emitted by RP-10 (trial branch) and RP-4 (conversion revert).
+// Reason (rev 1.55, additive) tells the two apart, so O&M can reset a
+// revert to trial without spending the TRIAL-5 reactivation cap.
 type TrialReactivatedPayload struct {
 	TenantID       uuid.UUID `json:"tenant_id"`
 	NewTrialEndsAt string    `json:"new_trial_ends_at"`
+	Reason         string    `json:"reason"`
 }
+
+// TrialReactivated reasons (TrialReactivatedPayload.Reason).
+const (
+	TrialReactivatedReasonReactivation     = "trial_reactivation" // RP-10, in-grace trial reactivation
+	TrialReactivatedReasonConversionRevert = "conversion_revert"  // RP-4, conversion undone
+)
 
 // TenantSuspendedPayload is the frozen payload for TenantSuspended (§25,
 // §7.5) — emitted by RP-C3 lapse sweep (source=billing_lapse) or RP-14

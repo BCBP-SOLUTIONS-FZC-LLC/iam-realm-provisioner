@@ -4,7 +4,7 @@ The Realm Provisioner Service — the **single writer to the Keycloak Admin API*
 
 **Repository:** `github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner`
 **Module:** Go 1.26.11 · private module · deployed as three binaries from one image (`cmd/server`, `cmd/reconciler`, `cmd/migrate`)
-**Design:** Refines the IAM HLD (`IAM HLD v1.42`, §5.2); LLD **v1.52 Approved** (`docs/lld/iam-lld-realm-provisioner-service.md`)
+**Design:** Refines the IAM HLD (`IAM HLD v1.42`, §5.2); LLD **v1.55 Approved** (`docs/lld/iam-lld-realm-provisioner-service.md`)
 
 ---
 
@@ -168,7 +168,7 @@ iam-realm-provisioner/
 │   ├── asyncapi.yaml                  # AsyncAPI 3.0 — iam-tenant-events (9 published) + 3 inbound SQS channels + 3 downstream Commercial consumer queue references (CD-26)
 │   └── embed.go                       # //go:embed asyncapi.yaml — served from the compiled binary, no source tree in the image
 ├── deploy/                            # Helm chart, AWS IAM policy, OpenBao policy, Prometheus alerts, Keycloak realm template
-├── docs/lld/                          # LLD v1.52
+├── docs/lld/                          # LLD v1.55
 ├── docs/observability/                # Observability Standard implementation, generated metric registry, metric migration history, per-alert runbooks
 ├── docs/runbook.md                    # Operator procedures for the headline incident scenarios (§24)
 ├── docs/runbook-schema-registry.md    # Schema-governance operator runbook (shared iam-tenant-events registry)
@@ -294,7 +294,7 @@ This service publishes to **`iam-tenant-events`** via a transactional outbox —
 | `TenantConverted` | RP-2 (`direct_signup:true`), RP-3 (`false`) | `tenant_id`, `realm`, `plan`, `billing_subscription_id?`, `users_migrated`, `direct_signup` |
 | `DirectPaidSignup` | RP-2 | `tenant_id`, `realm`, `direct_signup` |
 | `TrialExpired` | RP-C1 / RP-12 | `tenant_id`, `trial_ends_at`, `grace_ends_at` |
-| `TrialReactivated` | RP-4, RP-10 | `tenant_id`, `new_trial_ends_at` |
+| `TrialReactivated` | RP-4, RP-10 | `tenant_id`, `new_trial_ends_at`, `reason` (`conversion_revert` \| `trial_reactivation`) |
 | `TenantSuspended` | RP-C3 (`source:"billing_lapse"`), RP-14 (`source:"operator"`) | `tenant_id`, `realm`, `cancelled_at?`, `suspended_at`, `source`, `reason?` |
 | `TenantOffboarded` | RP-C3 | `tenant_id`, `realm`, `export_s3_key`, `offboarded_at` |
 | `TenantReactivated` | RP-10 | `tenant_id`, `realm`, `source`, `reason?` |
@@ -676,7 +676,7 @@ Coverage is measured over `./cmd/...`, `./internal/...`, `./pkg/...` (`COVER_PKG
 | `KEYCLOAK_ADMIN_CLIENT_ID` / `KEYCLOAK_ADMIN_CLIENT_SECRET` | `iam-realm-provisioner` / — | — | **`CLIENT_SECRET` required outside dev.** Keycloak admin service-account credential (OpenBao via ESO in prod, never env/image/git) |
 | `KEYCLOAK_RATE_LIMIT_RPS` | `20` | `20` | Client-side token-bucket limiter; `Wait()` blocks rather than rejecting |
 | `KEYCLOAK_TIMEOUT_MS` | `8s` (as written in `.env-example`) | `8000` | Per-operation timeout budget |
-| `SHARED_TRIAL_REALM` | `trial` | `trial` | Shared trial realm name |
+| `SHARED_TRIAL_REALM` | `trial` | `trial` | Shared trial realm name. Must equal Org & Membership's `SHARED_TRIAL_REALM` in the same environment |
 | `WEB_APP_BASE_URL` / `WEB_APP_EXTRA_BASE_URLS` / `WEB_CLIENT_ID` | `https://app.bcbpsolutions.com` / — / `tender-web` | same (dev: `https://app.dev.bcbpsolutions.com`) | `tender-web`'s redirect/post-logout URIs (`<base>/*`) and the email links (`<base>/t/<slug>/`). Read by the server and the `realm-converge` job; an invalid value fails their startup |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_STARTTLS` / `SMTP_SSL` | — / `587` / `true` / `false` | — / `587` / `true` / `false` | Every tenant realm's `smtpServer` (SES SMTP relay in AWS, set at deploy time). Unset `SMTP_HOST` = unmanaged + startup WARN: without SMTP, Keycloak sends no verify, invitation, password-reset or conversion-welcome email |
 | `SMTP_FROM` / `SMTP_FROM_DISPLAY_NAME` / `SMTP_REPLY_TO` | — | — | Sender. `SMTP_FROM` is required once `SMTP_HOST` is set |
@@ -686,7 +686,8 @@ Coverage is measured over `./cmd/...`, `./internal/...`, `./pkg/...` (`COVER_PKG
 | `REALM_TEMPLATE_VERSION` | `v1` | `v1` | Active dedicated-realm template version |
 | `BAO_ADDR` | `http://localhost:8210` | — | OpenBao address — Kubernetes auth (pod ServiceAccount token) |
 | `BAO_AUTH_ROLE` / `BAO_KV_MOUNT` / `BAO_IDP_PATH_PREFIX` / `BAO_KEYCLOAK_ADMIN_PATH` | `iam-realm-provisioner` / `secret` / `iam/realm-provisioner/idp` / `iam/realm-provisioner/keycloak-admin` | same | OpenBao path/mount wiring |
-| `ORG_MEMBERSHIP_BASE_URL` | `http://localhost:8082` | — | **Required outside dev.** O&M client — I-8 residual-MFA check |
+| `ORG_MEMBERSHIP_BASE_URL` | `http://localhost:8082` | — | **Required outside dev.** O&M client — I-8 residual-MFA check, and PUB-1 before RP-3/RP-4 welcome emails |
+| `CONVERT_EMAIL_REALM_SWITCH_WAIT` | `5m` | — | How long RP-3/RP-4 welcome emails wait for O&M's PUB-1 to name the realm the users moved to before going anyway (RP-D27) |
 | `ORG_MEMBERSHIP_TIMEOUT_MS` | `5s` | `5s` | O&M HTTP client per-request timeout — Go `time.ParseDuration` string (e.g. `5s`, `30s`); a bare integer parses as an error and silently falls back to the default (`_MS` suffix in the name is legacy) |
 | `TOKEN_SERVICE_BASE_URL` | `http://localhost:8083` | — | **Required outside dev.** Token Service client — TS-1/TS-4 mint/rotate handshake (§2.5), required for every RP-1/RP-2/RP-3/RP-4 call and RP-17; no optional-degrade path (unlike `ORG_MEMBERSHIP_BASE_URL`'s reconciler-only usage) |
 | `REALM_EXPORT_BUCKET` / `REALM_EXPORT_KMS_KEY` | `iam-realm-exports` / — | `iam-realm-exports` / — | Offboarding export target |
