@@ -151,9 +151,13 @@ servers:
       Source topic: iam.tenant.events (this service).
       Owner: Entitlements Service (commercial namespace). The SNS subscription
       and its filter policy are owned by Commercial (CD-49).
-      Purpose: Entitlements invalidates its cached effective entitlement set on every
+      Purpose: Entitlements recomputes the effective entitlement set on every
       tenant-lifecycle transition. TrialExpired is included per CD-6 so Entitlements
       reflects the suspended entitlement state when a trial expires.
+      Note: TenantSubscriptionUpdated is reserved for future use — not currently
+      produced by any service. If a future billing grace-period extension signal
+      is needed, evaluate whether this service should produce it and document it
+      here before adding it to the SNS filter.
 
   sqsTenantUsage:
     host: "sqs.ap-south-1.amazonaws.com"
