@@ -6,6 +6,11 @@ This service has never been deployed to any environment — there is no released
 
 ## [Unreleased]
 
+### Changed (2026-11-26 — entitlements compatibility verified; `TenantSubscriptionUpdated` reserved note; LLD rev 1.56)
+
+- **Entitlements compatibility check (GAP-1..GAP-6, `ent-compatibility-check` branch):** Cross-team compatibility audit with `commercial-entitlements` surfaced three events (`TenantSuspended`, `TenantReactivated`, `TrialExpired`) arriving on `tenant-entitlements-q` but being silently acked without triggering a Recompute — fixed on the commercial-entitlements side. This service's `api/asyncapi.yaml` already carried the correct 5-event SNS filter for `tenant-entitlements-q`; **no code change was required here**. `make schema-validate` passes all 8 passes unchanged.
+- **GAP-6 (`TenantSubscriptionUpdated` reserved):** `commercial-entitlements`' `TenantEventConsumer` handles `TenantSubscriptionUpdated` as a lifecycle trigger, but no service in the platform produces it. Added a reserved note to the `sqsTenantEntitlements` server description in `api/asyncapi.yaml`: `TenantSubscriptionUpdated is reserved for future use — not currently produced by any service. If a future billing grace-period extension signal is needed, evaluate whether this service should produce it and document it here before adding it to the SNS filter.` LLD rev 1.56.
+
 ### Changed (2026-11-25 — `TrialReactivated.reason`; LLD rev 1.55)
 
 - **`TrialReactivated` now carries `reason`:** `trial_reactivation` from RP-10, `conversion_revert` from RP-4 (RP-D28). Org & Membership asked for it (iam-org-membership #68) so that a revert puts the tenant back on trial without spending the TRIAL-5 reactivation cap and clears its paid markers. Additive: optional in `internal/eventschema/trial_reactivated.json` and `api/asyncapi.yaml`, always sent. Agreed with O&M at the same time: `new_trial_ends_at` is the authoritative trial end date, stored by O&M as sent (RP-D29, iam-org-membership #70), and `SHARED_TRIAL_REALM` must match O&M's setting in each environment. **Deploy step:** register the changed schema definition in Glue (`make schema-register`) before this version starts; the server resolves each produced schema by definition at startup and refuses to start on an unregistered one.
