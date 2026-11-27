@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Nerzal/gocloak/v13"
+	"github.com/Nerzal/gocloak/v15"
 )
 
 // ── tender-web client config (HLD §11.3, LLD §12.2) ───────────────────────
@@ -87,13 +87,13 @@ func (w WebClientConfig) apply(c *gocloak.Client) {
 		redirects = append(redirects, b+"/*")
 	}
 	origins := slices.Clone(w.BaseURLs)
-	c.RedirectURIs, c.WebOrigins = &redirects, &origins
+	c.RedirectURIs, c.WebOrigins = redirects, origins
 	attrs := map[string]string{}
 	if c.Attributes != nil {
-		attrs = maps.Clone(*c.Attributes)
+		attrs = maps.Clone(c.Attributes)
 	}
 	attrs["post.logout.redirect.uris"] = strings.Join(redirects, "##")
-	c.Attributes = &attrs
+	c.Attributes = attrs
 }
 
 // ── Shared trial realm: create-or-converge (LLD §8.1, §12.2) ────────────
@@ -107,10 +107,10 @@ const tenantIDMapperName = "tenant_id"
 // userinfo — nothing reads it there.
 func tenantIDMapper() gocloak.ProtocolMapperRepresentation {
 	return gocloak.ProtocolMapperRepresentation{
-		Name:           gocloak.StringP(tenantIDMapperName),
-		Protocol:       gocloak.StringP("openid-connect"),
-		ProtocolMapper: gocloak.StringP("oidc-usermodel-attribute-mapper"),
-		Config: &map[string]string{
+		Name:           new(tenantIDMapperName),
+		Protocol:       new("openid-connect"),
+		ProtocolMapper: new("oidc-usermodel-attribute-mapper"),
+		Config: map[string]string{
 			"user.attribute":            tenantIDAttribute,
 			"claim.name":                tenantIDAttribute,
 			"jsonType.label":            "String",
@@ -133,10 +133,10 @@ const audienceMapperName = "audience"
 // token already carries the client in aud, so the mapper leaves it alone.
 func audienceMapper(clientID string) gocloak.ProtocolMapperRepresentation {
 	return gocloak.ProtocolMapperRepresentation{
-		Name:           gocloak.StringP(audienceMapperName),
-		Protocol:       gocloak.StringP("openid-connect"),
-		ProtocolMapper: gocloak.StringP("oidc-audience-mapper"),
-		Config: &map[string]string{
+		Name:           new(audienceMapperName),
+		Protocol:       new("openid-connect"),
+		ProtocolMapper: new("oidc-audience-mapper"),
+		Config: map[string]string{
 			"included.client.audience":  clientID,
 			"access.token.claim":        "true",
 			"id.token.claim":            "false",
@@ -159,10 +159,10 @@ const (
 // §4.1), while the frontend SDK still reads both from the ID token.
 func idTokenNameMapper() gocloak.ProtocolMapperRepresentation {
 	return gocloak.ProtocolMapperRepresentation{
-		Name:           gocloak.StringP(idTokenNameMapperName),
-		Protocol:       gocloak.StringP("openid-connect"),
-		ProtocolMapper: gocloak.StringP("oidc-full-name-mapper"),
-		Config: &map[string]string{
+		Name:           new(idTokenNameMapperName),
+		Protocol:       new("openid-connect"),
+		ProtocolMapper: new("oidc-full-name-mapper"),
+		Config: map[string]string{
 			"access.token.claim":        "false",
 			"id.token.claim":            "true",
 			"introspection.token.claim": "false",
@@ -173,10 +173,10 @@ func idTokenNameMapper() gocloak.ProtocolMapperRepresentation {
 
 func idTokenEmailMapper() gocloak.ProtocolMapperRepresentation {
 	return gocloak.ProtocolMapperRepresentation{
-		Name:           gocloak.StringP(idTokenEmailMapperName),
-		Protocol:       gocloak.StringP("openid-connect"),
-		ProtocolMapper: gocloak.StringP("oidc-usermodel-attribute-mapper"),
-		Config: &map[string]string{
+		Name:           new(idTokenEmailMapperName),
+		Protocol:       new("openid-connect"),
+		ProtocolMapper: new("oidc-usermodel-attribute-mapper"),
+		Config: map[string]string{
 			"user.attribute":            "email",
 			"claim.name":                "email",
 			"jsonType.label":            "String",
@@ -215,14 +215,14 @@ func withPublicClientClaims(rep *gocloak.RealmRepresentation) {
 	if rep.Clients == nil {
 		return
 	}
-	for i := range *rep.Clients {
-		c := &(*rep.Clients)[i]
+	for i := range rep.Clients {
+		c := &rep.Clients[i]
 		if c.ClientID == nil || c.PublicClient == nil || !*c.PublicClient {
 			continue
 		}
 		mappers := []gocloak.ProtocolMapperRepresentation{}
 		if c.ProtocolMappers != nil {
-			mappers = *c.ProtocolMappers
+			mappers = c.ProtocolMappers
 		}
 		for _, want := range publicClientMappers(*c.ClientID) {
 			if !slices.ContainsFunc(mappers, func(m gocloak.ProtocolMapperRepresentation) bool {
@@ -231,9 +231,9 @@ func withPublicClientClaims(rep *gocloak.RealmRepresentation) {
 				mappers = append(mappers, want)
 			}
 		}
-		c.ProtocolMappers = &mappers
+		c.ProtocolMappers = mappers
 		defaults, optional := slices.Clone(publicClientDefaultScopes), slices.Clone(publicClientOptionalScopes)
-		c.DefaultClientScopes, c.OptionalClientScopes = &defaults, &optional
+		c.DefaultClientScopes, c.OptionalClientScopes = defaults, optional
 	}
 }
 
@@ -323,7 +323,7 @@ func (a *Admin) convergeRealm(ctx context.Context, tok, realmName string, shared
 	if tmpl.Clients == nil {
 		return nil
 	}
-	for _, c := range *tmpl.Clients {
+	for _, c := range tmpl.Clients {
 		if c.ClientID == nil || c.PublicClient == nil || !*c.PublicClient {
 			continue
 		}
@@ -378,7 +378,7 @@ func templateClient(tmpl gocloak.RealmRepresentation, clientID string) *gocloak.
 	if tmpl.Clients == nil {
 		return nil
 	}
-	for _, c := range *tmpl.Clients {
+	for _, c := range tmpl.Clients {
 		if c.ClientID != nil && *c.ClientID == clientID {
 			return &c
 		}
@@ -424,10 +424,10 @@ func (a *Admin) ensureClient(ctx context.Context, tok, realmName string, want go
 	if want.Attributes != nil {
 		attrs := map[string]string{}
 		if full.Attributes != nil {
-			attrs = maps.Clone(*full.Attributes)
+			attrs = maps.Clone(full.Attributes)
 		}
-		maps.Copy(attrs, *want.Attributes)
-		full.Attributes = &attrs
+		maps.Copy(attrs, want.Attributes)
+		full.Attributes = attrs
 	}
 	if err := a.client.UpdateClient(ctx, tok, realmName, *full); err != nil {
 		return fmt.Errorf("update_client: %w", err)
@@ -452,11 +452,11 @@ func (a *Admin) ensureClientMapper(ctx context.Context, tok, realmName, clientID
 		return fmt.Errorf("get_client: %w", err)
 	}
 	if full.ProtocolMappers != nil {
-		for _, m := range *full.ProtocolMappers {
+		for _, m := range full.ProtocolMappers {
 			if m.Name == nil || *m.Name != *want.Name {
 				continue
 			}
-			if m.ProtocolMapper != nil && *m.ProtocolMapper == *want.ProtocolMapper && m.Config != nil && maps.Equal(*m.Config, *want.Config) {
+			if m.ProtocolMapper != nil && *m.ProtocolMapper == *want.ProtocolMapper && m.Config != nil && maps.Equal(m.Config, want.Config) {
 				return nil
 			}
 			want.ID = m.ID

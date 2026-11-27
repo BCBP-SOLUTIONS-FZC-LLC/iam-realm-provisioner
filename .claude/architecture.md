@@ -118,7 +118,7 @@ iam-realm-provisioner/
 │                                        # metrics-registry-lint.sh, smoke-tests.sh, release/schema-gov helper scripts
 ├── .githooks/pre-commit                # tidy + fmt-check + vet + lint; installed via `make setup`/`make install-hooks`
 ├── test/{unit,postgres,integration,e2e,load,dbseed}/
-├── docs/lld/                           # LLD v1.55 (names frozen at v1.0)
+├── docs/lld/                           # LLD v1.57 (names frozen at v1.0)
 ├── docs/observability/                 # Observability Standard README, generated metric-registry.md, migration.md, runbooks.md (one entry per alert)
 ├── docs/runbook.md                     # operator procedures for the headline incident scenarios (§24)
 ├── docs/runbook-schema-registry.md     # schema-governance operator runbook (shared iam-tenant-events registry)
@@ -139,15 +139,15 @@ iam-realm-provisioner/
 
 ```go
 require (
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2  v2.6.0
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2  v2.7.0
     github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2     v2.3.0
     github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2   v2.0.2
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit         v0.1.0
-    github.com/Nerzal/gocloak/v13                         v13.9.0
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit         v0.1.2
+    github.com/Nerzal/gocloak/v15                         v15.1.0
 )
 ```
 
-Module: `github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner`, Go 1.26.11.
+Module: `github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner`, Go 1.27.4.
 
 **Not a dependency of any other IAM service:** `Nerzal/gocloak` — RP-INV-1 requires this to be the *only* package in the entire platform holding a Keycloak admin credential. `.github/scripts/arch-lint.sh` greps every `*.go` file outside `internal/adapter/outbound/keycloak/` for a `Nerzal/gocloak` import and fails CI if found.
 
@@ -157,7 +157,7 @@ Module: `github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner`, Go 1.26.11.
 
 ### `platform-audit` integration
 
-Outbox mode (`pkg/auditoutbox`), the IAM pilot adopter of platform-audit v0.1.0 (its `docs/guides/iam-adopters.md` §5.1). `pending_audit_entries` is created in its as-built shape by `000000_initial_schema`; `pgadapter.MigrateSchema` then runs `AdoptAuditOutbox` — `auditoutbox.AdoptAsBuilt(…, AsBuiltRealmProvisioner, …)` on a one-connection pool over the migration DSN (the migrator role: table owner, BYPASSRLS), then `auditoutbox.ApplySchema` (library version tracked in `platform_audit_schema_migrations`). This is release N, the expand: the compatibility trigger `platform_audit_compat` stays, and `ApplySchema` holds at version 1, until a later release runs `auditoutbox.FinishAdoption` (the contract). Rolling back after `FinishAdoption` needs `auditoutbox.ReinstallCompat` first.
+Outbox mode (`pkg/auditoutbox`), the IAM pilot adopter of platform-audit (v0.1.0, now v0.1.2) (its `docs/guides/iam-adopters.md` §5.1). `pending_audit_entries` is created in its as-built shape by `000000_initial_schema`; `pgadapter.MigrateSchema` then runs `AdoptAuditOutbox` — `auditoutbox.AdoptAsBuilt(…, AsBuiltRealmProvisioner, …)` on a one-connection pool over the migration DSN (the migrator role: table owner, BYPASSRLS), then `auditoutbox.ApplySchema` (library version tracked in `platform_audit_schema_migrations`). This is release N, the expand: the compatibility trigger `platform_audit_compat` stays, and `ApplySchema` holds at version 1, until a later release runs `auditoutbox.FinishAdoption` (the contract). Rolling back after `FinishAdoption` needs `auditoutbox.ReinstallCompat` first.
 
 `cmd/server/audit_delivery.go` builds everything once in `main`: `config.FromLookup` over the `AUDIT_*` env (`AUDIT_SOURCE_SERVICE` defaulted to and checked against `iam-realm-provisioner`), `audit.InitMetrics` on gincommon's registerer and identity, `auditoutbox.CheckEnqueueAccess` on the app pool (fatal: `Enqueue` swallows SQLSTATE 42501, so a missing grant would otherwise drop every entry), one `Enqueuer` (handed to `pgadapter.NewPendingAuditEntryRepository`) and one `Runner` on the BYPASSRLS `sysPool` (its catalog check of cross-tenant access is fatal too). Audit delivery is monitored through `platform_audit_*` only (the legacy `audit_entry_*` metrics were retired in release N+1). `Runner.Alive()` backs `/healthz`, never `/readyz`; `Runner.Stop` runs alongside `outboxRunner.Stop` at shutdown. The library's own alert, recording and SLO rules render from `deploy/helm/files/platform-audit.rules.yml` (`templates/prometheusrule-platform-audit.yaml`; raw twin `deploy/monitoring/platform-audit-rules.yml`).
 

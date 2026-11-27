@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Nerzal/gocloak/v13"
+	"github.com/Nerzal/gocloak/v15"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/core/domain"
 )
@@ -15,13 +15,13 @@ import (
 // Shorter than tenant realms (12/24 h idle/max) because operator consoles
 // must time out quickly (CD-52 "short sessions").
 var platformTokenSettings = realmTokenSettings{
-	AccessTokenLifespan:      gocloak.IntP(300),
-	SsoSessionIdleTimeout:    gocloak.IntP(1800),
-	SsoSessionMaxLifespan:    gocloak.IntP(28800),
-	ClientSessionIdleTimeout: gocloak.IntP(1800),
-	ClientSessionMaxLifespan: gocloak.IntP(28800),
-	RevokeRefreshToken:       gocloak.BoolP(true),
-	RefreshTokenMaxReuse:     gocloak.IntP(0),
+	AccessTokenLifespan:      new(300),
+	SsoSessionIdleTimeout:    new(1800),
+	SsoSessionMaxLifespan:    new(28800),
+	ClientSessionIdleTimeout: new(1800),
+	ClientSessionMaxLifespan: new(28800),
+	RevokeRefreshToken:       new(true),
+	RefreshTokenMaxReuse:     new(0),
 }
 
 // EnsurePlatformRealm creates the operator platform realm when absent, then
@@ -67,8 +67,8 @@ func (a *Admin) EnsurePlatformRealm(ctx context.Context, realmName string) (err 
 // concepts) and returns a freshly-minted token.
 func (a *Admin) createPlatformRealm(ctx context.Context, tok, realmName string) (string, error) {
 	rep := gocloak.RealmRepresentation{
-		Realm:   gocloak.StringP(realmName),
-		Enabled: gocloak.BoolP(true),
+		Realm:   new(realmName),
+		Enabled: new(true),
 	}
 	if _, err := a.client.CreateRealm(ctx, tok, rep); err != nil {
 		if isConflict(err) {
@@ -95,7 +95,7 @@ func (a *Admin) convergePlatformRealm(ctx context.Context, tok, realmName string
 		domain.PCIOwnerReviewerRoleName,
 	} {
 		if _, err := a.client.CreateRealmRole(ctx, tok, realmName, gocloak.Role{
-			Name: gocloak.StringP(roleName),
+			Name: new(roleName),
 		}); err != nil && !isConflict(err) {
 			return wrapErr("ensure_platform_realm: create_role "+roleName, err)
 		}
@@ -132,7 +132,7 @@ func (a *Admin) enforceOTPForAll(ctx context.Context, tok, realmName string) err
 		if exec.Requirement != nil && *exec.Requirement == "REQUIRED" {
 			return nil // already enforced
 		}
-		exec.Requirement = gocloak.StringP("REQUIRED")
+		exec.Requirement = new("REQUIRED")
 		if err := a.client.UpdateAuthenticationExecution(ctx, tok, realmName, "browser", *exec); err != nil {
 			return wrapErr("ensure_platform_realm: enforce_otp", err)
 		}

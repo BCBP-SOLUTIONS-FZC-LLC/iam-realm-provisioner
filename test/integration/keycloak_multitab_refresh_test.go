@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Nerzal/gocloak/v13"
+	"github.com/Nerzal/gocloak/v15"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
@@ -127,12 +127,12 @@ func TestKeycloak_TenderWeb_MultiTabRefreshRotation(t *testing.T) {
 	client, tok := rawAdminClient(t, baseURL)
 	const password = "Tabs-test-pass-1!"
 	userID, err := client.CreateUser(ctx, tok, realm, gocloak.User{
-		Username: gocloak.StringP("tabs@example.com"), Email: gocloak.StringP("tabs@example.com"),
-		FirstName: gocloak.StringP("Two"), LastName: gocloak.StringP("Tabs"),
-		Enabled: gocloak.BoolP(true), EmailVerified: gocloak.BoolP(true),
+		Username: new("tabs@example.com"), Email: new("tabs@example.com"),
+		FirstName: new("Two"), LastName: new("Tabs"),
+		Enabled: new(true), EmailVerified: new(true),
 	})
 	require.NoError(t, err)
-	require.NoError(t, client.SetPassword(ctx, tok, userID, realm, password, false))
+	require.NoError(t, client.SetPassword(ctx, tok, realm, userID, password, false))
 
 	jar, err := cookiejar.New(nil)
 	require.NoError(t, err)

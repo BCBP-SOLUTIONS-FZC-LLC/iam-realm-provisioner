@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Nerzal/gocloak/v13"
+	"github.com/Nerzal/gocloak/v15"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -62,7 +62,7 @@ func TestKeycloakAdmin_EnsureSharedRealm_CreatesAndConverges(t *testing.T) {
 
 	// A realm from before RP-D22 has profile as a default scope: converging
 	// makes it optional again.
-	webs, err := client.GetClients(ctx, tok, realm, gocloak.GetClientsParams{ClientID: gocloak.StringP("tender-web")})
+	webs, err := client.GetClients(ctx, tok, realm, gocloak.GetClientsParams{ClientID: new("tender-web")})
 	require.NoError(t, err)
 	require.Len(t, webs, 1)
 	scopes, err := client.GetClientScopes(ctx, tok, realm)
@@ -87,20 +87,20 @@ func TestKeycloakAdmin_EnsureSharedRealm_CreatesAndConverges(t *testing.T) {
 	assert.Equal(t, true, settings["revokeRefreshToken"])
 	assert.EqualValues(t, 0, settings["refreshTokenMaxReuse"])
 
-	clients, err := client.GetClients(ctx, tok, realm, gocloak.GetClientsParams{ClientID: gocloak.StringP("tender-web")})
+	clients, err := client.GetClients(ctx, tok, realm, gocloak.GetClientsParams{ClientID: new("tender-web")})
 	require.NoError(t, err)
 	require.Len(t, clients, 1)
 	web := clients[0]
-	assert.ElementsMatch(t, []string{"https://app.example.test/*", "http://localhost:5173/*"}, *web.RedirectURIs)
-	assert.ElementsMatch(t, []string{"https://app.example.test", "http://localhost:5173"}, *web.WebOrigins)
-	assert.Equal(t, "S256", (*web.Attributes)["pkce.code.challenge.method"])
-	assert.Equal(t, "https://app.example.test/*##http://localhost:5173/*", (*web.Attributes)["post.logout.redirect.uris"])
+	assert.ElementsMatch(t, []string{"https://app.example.test/*", "http://localhost:5173/*"}, web.RedirectURIs)
+	assert.ElementsMatch(t, []string{"https://app.example.test", "http://localhost:5173"}, web.WebOrigins)
+	assert.Equal(t, "S256", web.Attributes["pkce.code.challenge.method"])
+	assert.Equal(t, "https://app.example.test/*##http://localhost:5173/*", web.Attributes["post.logout.redirect.uris"])
 	assert.True(t, *web.PublicClient)
 	assert.False(t, *web.ImplicitFlowEnabled)
 	assert.False(t, *web.DirectAccessGrantsEnabled)
 	require.NotNil(t, web.ProtocolMappers)
 	mappers := map[string]int{}
-	for _, m := range *web.ProtocolMappers {
+	for _, m := range web.ProtocolMappers {
 		mappers[*m.Name]++
 	}
 	assert.Equal(t, 1, mappers["tenant_id"], "exactly one tenant_id mapper after two runs")
@@ -148,7 +148,7 @@ func assertPublicClientTokens(t *testing.T, client *gocloak.GoCloak, tok, baseUR
 	t.Helper()
 	ctx := context.Background()
 	for _, id := range []string{"tender-web", "tender-mobile"} {
-		cs, err := client.GetClients(ctx, tok, realm, gocloak.GetClientsParams{ClientID: gocloak.StringP(id)})
+		cs, err := client.GetClients(ctx, tok, realm, gocloak.GetClientsParams{ClientID: new(id)})
 		require.NoError(t, err)
 		require.Len(t, cs, 1, id)
 		example := func(kind string) map[string]any {
@@ -194,16 +194,16 @@ func TestKeycloakAdmin_CreateRealmFromTemplate_HardenedWebClient(t *testing.T) {
 	t.Cleanup(func() { _ = admin.DeleteRealmIfExists(ctx, realm) })
 
 	client, tok := rawAdminClient(t, baseURL)
-	clients, err := client.GetClients(ctx, tok, realm, gocloak.GetClientsParams{ClientID: gocloak.StringP("tender-web")})
+	clients, err := client.GetClients(ctx, tok, realm, gocloak.GetClientsParams{ClientID: new("tender-web")})
 	require.NoError(t, err)
 	require.Len(t, clients, 1)
 	got := clients[0]
-	assert.ElementsMatch(t, []string{"https://app.example.test/*", "http://localhost:5173/*"}, *got.RedirectURIs)
-	assert.ElementsMatch(t, []string{"https://app.example.test", "http://localhost:5173"}, *got.WebOrigins)
-	assert.Equal(t, "S256", (*got.Attributes)["pkce.code.challenge.method"])
+	assert.ElementsMatch(t, []string{"https://app.example.test/*", "http://localhost:5173/*"}, got.RedirectURIs)
+	assert.ElementsMatch(t, []string{"https://app.example.test", "http://localhost:5173"}, got.WebOrigins)
+	assert.Equal(t, "S256", got.Attributes["pkce.code.challenge.method"])
 	assert.False(t, *got.DirectAccessGrantsEnabled)
 	if got.ProtocolMappers != nil {
-		for _, m := range *got.ProtocolMappers {
+		for _, m := range got.ProtocolMappers {
 			assert.NotEqual(t, "tenant_id", *m.Name, "a dedicated realm gets no tenant_id mapper")
 		}
 	}

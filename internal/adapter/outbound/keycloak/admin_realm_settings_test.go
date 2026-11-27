@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/Nerzal/gocloak/v13"
+	"github.com/Nerzal/gocloak/v15"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -331,7 +331,7 @@ func migrateFixture(t *testing.T, importStatus int, targetHasUser bool, restoreS
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			// The delete took the credentials, so the restored user needs the
 			// same set-up action as a migrated one.
-			assert.Equal(t, []string{"UPDATE_PASSWORD"}, *body.Users[0].RequiredActions)
+			assert.Equal(t, []string{"UPDATE_PASSWORD"}, body.Users[0].RequiredActions)
 			writeJSON(w, restoreStatus, `{"added":1}`)
 		})
 	})

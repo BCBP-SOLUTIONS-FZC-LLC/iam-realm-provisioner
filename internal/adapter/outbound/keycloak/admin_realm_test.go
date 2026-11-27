@@ -29,8 +29,8 @@ func TestLoadRealmTemplate_FromDiskPath(t *testing.T) {
 
 	rep, err := loadRealmTemplate()
 	require.NoError(t, err)
-	require.NotNil(t, rep.SslRequired)
-	require.Equal(t, "external", *rep.SslRequired)
+	require.NotNil(t, rep.SSLRequired)
+	require.Equal(t, "external", *rep.SSLRequired)
 }
 
 func TestLoadRealmTemplate_DiskPathUnreadable_FallsBackToEmbedded(t *testing.T) {

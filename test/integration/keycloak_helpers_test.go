@@ -6,7 +6,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/Nerzal/gocloak/v13"
+	"github.com/Nerzal/gocloak/v15"
 	"github.com/stretchr/testify/require"
 )
 
@@ -31,9 +31,9 @@ func rawAdminClient(t *testing.T, baseURL string) (*gocloak.GoCloak, string) {
 // copy).
 func otpCredential() gocloak.CredentialRepresentation {
 	return gocloak.CredentialRepresentation{
-		Type:           gocloak.StringP("otp"),
-		CredentialData: gocloak.StringP(`{"subType":"totp","digits":6,"counter":0,"period":30,"algorithm":"HmacSHA1"}`),
-		SecretData:     gocloak.StringP(`{"value":"MFRGGZDFMZTWQ2LK"}`),
+		Type:           new("otp"),
+		CredentialData: new(`{"subType":"totp","digits":6,"counter":0,"period":30,"algorithm":"HmacSHA1"}`),
+		SecretData:     new(`{"value":"MFRGGZDFMZTWQ2LK"}`),
 	}
 }
 
@@ -44,8 +44,8 @@ func otpCredential() gocloak.CredentialRepresentation {
 // JSON" from WebAuthnCredentialData's strict Jackson deserializer.
 func webauthnCredential() gocloak.CredentialRepresentation {
 	return gocloak.CredentialRepresentation{
-		Type:           gocloak.StringP("webauthn"),
-		CredentialData: gocloak.StringP(`{"aaguid":"00000000-0000-0000-0000-000000000000","credentialPublicKey":"pQECAyYgASFYIA","counter":0,"attestationStatementFormat":"none","credentialId":"AQIDBAUGBwgJ"}`),
-		SecretData:     gocloak.StringP(`{}`),
+		Type:           new("webauthn"),
+		CredentialData: new(`{"aaguid":"00000000-0000-0000-0000-000000000000","credentialPublicKey":"pQECAyYgASFYIA","counter":0,"attestationStatementFormat":"none","credentialId":"AQIDBAUGBwgJ"}`),
+		SecretData:     new(`{}`),
 	}
 }

@@ -3,7 +3,7 @@ package keycloak
 import (
 	"context"
 
-	"github.com/Nerzal/gocloak/v13"
+	"github.com/Nerzal/gocloak/v15"
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/core/port"
@@ -131,13 +131,13 @@ func (a *Admin) ResetMFA(ctx context.Context, realmName string, userID uuid.UUID
 		// requiredActions list indefinitely.
 		actions := []string{"CONFIGURE_TOTP"}
 		if user.RequiredActions != nil {
-			for _, a := range *user.RequiredActions {
+			for _, a := range user.RequiredActions {
 				if a != "CONFIGURE_TOTP" {
 					actions = append(actions, a)
 				}
 			}
 		}
-		user.RequiredActions = &actions
+		user.RequiredActions = actions
 		if err := a.client.UpdateUser(ctx, tok, realmName, *user); err != nil {
 			return wrapErr("reset_mfa: update_user", err)
 		}
@@ -170,7 +170,7 @@ func (a *Admin) CreateOrUpdateIdp(ctx context.Context, realmName string, idp por
 		ProviderID:  &idp.Protocol,
 		DisplayName: &idp.DisplayName,
 		Enabled:     &idp.Enabled,
-		Config:      &cfg,
+		Config:      cfg,
 	}
 	existing, err := a.client.GetIdentityProvider(ctx, tok, realmName, idp.Alias)
 	if err != nil && !isNotFound(err) {
@@ -224,7 +224,7 @@ func (a *Admin) ApplyRealmConfig(ctx context.Context, realmName, settingKey stri
 		// service's own convention, read back by realm-config GET (RP-11).
 		if err := a.client.UpdateRealm(ctx, tok, gocloak.RealmRepresentation{
 			Realm:      &realmName,
-			Attributes: &map[string]string{"local_accounts_enabled": boolStr(enabled)},
+			Attributes: map[string]string{"local_accounts_enabled": boolStr(enabled)},
 		}); err != nil {
 			return wrapErr("apply_realm_config", err)
 		}

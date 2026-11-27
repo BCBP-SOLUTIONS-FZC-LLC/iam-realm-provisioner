@@ -1,4 +1,4 @@
-# Vendored verbatim from platform-audit v0.1.0 monitoring/prometheus/platform-audit.rules.yml.
+# Vendored verbatim from platform-audit v0.1.2 monitoring/prometheus/platform-audit.rules.yml.
 # Rendered by templates/prometheusrule-platform-audit.yaml, which fills <service>,
 # <environment> and <mode>. Re-copy (do not edit) on a library upgrade.
 # platform-audit — reference Prometheus rules for services using the library

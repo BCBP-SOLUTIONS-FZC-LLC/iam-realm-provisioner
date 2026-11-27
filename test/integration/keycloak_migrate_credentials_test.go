@@ -6,7 +6,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/Nerzal/gocloak/v13"
+	"github.com/Nerzal/gocloak/v15"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
@@ -39,16 +39,16 @@ func TestKeycloakAdmin_MigrateUser_CredentialBranches(t *testing.T) {
 	migrate := func(t *testing.T, name string, required []string, creds ...gocloak.CredentialRepresentation) (string, bool) {
 		t.Helper()
 		email := name + "-" + uuid.NewString()[:8] + "@example.com"
-		u := gocloak.User{Username: &email, Email: &email, Enabled: gocloak.BoolP(true)}
+		u := gocloak.User{Username: &email, Email: &email, Enabled: new(true)}
 		if len(required) > 0 {
-			u.RequiredActions = &required
+			u.RequiredActions = required
 		}
 		if len(creds) > 0 {
-			u.Credentials = &creds
+			u.Credentials = creds
 		}
 		id, err := raw.CreateUser(ctx, tok, sourceRealm, u)
 		require.NoError(t, err)
-		require.NoError(t, raw.SetPassword(ctx, tok, id, sourceRealm, "Migrate-pass-1!", false))
+		require.NoError(t, raw.SetPassword(ctx, tok, sourceRealm, id, "Migrate-pass-1!", false))
 
 		reenroll, err := admin.MigrateUser(ctx, sourceRealm, targetRealm, uuid.MustParse(id))
 		require.NoError(t, err)
@@ -61,13 +61,13 @@ func TestKeycloakAdmin_MigrateUser_CredentialBranches(t *testing.T) {
 		_, err = raw.GetUserByID(ctx, tok, sourceRealm, id)
 		require.Error(t, err, "the source user is gone")
 		require.NotNil(t, target.RequiredActions)
-		t.Logf("required actions: %v", *target.RequiredActions)
+		t.Logf("required actions: %v", target.RequiredActions)
 		return id, reenroll
 	}
 	actionsOf := func(t *testing.T, id string) []string {
 		u, err := raw.GetUserByID(ctx, tok, targetRealm, id)
 		require.NoError(t, err)
-		return *u.RequiredActions
+		return u.RequiredActions
 	}
 
 	t.Run("password_only", func(t *testing.T) {
@@ -93,7 +93,7 @@ func TestKeycloakAdmin_MigrateUser_CredentialBranches(t *testing.T) {
 
 	t.Run("requires_mfa_role_moves_with_the_user", func(t *testing.T) {
 		email := "mfa-" + uuid.NewString()[:8] + "@example.com"
-		id, err := raw.CreateUser(ctx, tok, sourceRealm, gocloak.User{Username: &email, Email: &email, Enabled: gocloak.BoolP(true)})
+		id, err := raw.CreateUser(ctx, tok, sourceRealm, gocloak.User{Username: &email, Email: &email, Enabled: new(true)})
 		require.NoError(t, err)
 		require.NoError(t, admin.AssignRequiresMFA(ctx, sourceRealm, uuid.MustParse(id)))
 		_, err = admin.MigrateUser(ctx, sourceRealm, targetRealm, uuid.MustParse(id))
@@ -111,7 +111,7 @@ func TestKeycloakAdmin_MigrateUser_CredentialBranches(t *testing.T) {
 	t.Run("target_realm_absent", func(t *testing.T) {
 		email := "orphan-" + uuid.NewString()[:8] + "@example.com"
 		id, err := raw.CreateUser(ctx, tok, sourceRealm, gocloak.User{
-			Username: &email, Email: &email, Enabled: gocloak.BoolP(true),
+			Username: &email, Email: &email, Enabled: new(true),
 		})
 		require.NoError(t, err)
 		userID := uuid.MustParse(id)
@@ -122,6 +122,6 @@ func TestKeycloakAdmin_MigrateUser_CredentialBranches(t *testing.T) {
 		restored, getErr := raw.GetUserByID(ctx, tok, sourceRealm, id)
 		require.NoError(t, getErr, "a failed import restores the source user (same id), so a failed conversion loses nobody")
 		require.Equal(t, email, *restored.Email)
-		require.Contains(t, *restored.RequiredActions, "UPDATE_PASSWORD", "the delete took the password, so the restored user must set one")
+		require.Contains(t, restored.RequiredActions, "UPDATE_PASSWORD", "the delete took the password, so the restored user must set one")
 	})
 }

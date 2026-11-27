@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Nerzal/gocloak/v13"
+	"github.com/Nerzal/gocloak/v15"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -35,13 +35,13 @@ func TestKeycloak_TenderWeb_RealTokenClaims(t *testing.T) {
 	const password = "Claims-test-pass-1!"
 	tenantID := uuid.NewString()
 	userID, err := client.CreateUser(ctx, tok, realm, gocloak.User{
-		Username: gocloak.StringP("claims@example.com"), Email: gocloak.StringP("claims@example.com"),
-		FirstName: gocloak.StringP("Token"), LastName: gocloak.StringP("Claims"),
-		Enabled: gocloak.BoolP(true), EmailVerified: gocloak.BoolP(true),
-		Attributes: &map[string][]string{"tenant_id": {tenantID}},
+		Username: new("claims@example.com"), Email: new("claims@example.com"),
+		FirstName: new("Token"), LastName: new("Claims"),
+		Enabled: new(true), EmailVerified: new(true),
+		Attributes: map[string][]string{"tenant_id": {tenantID}},
 	})
 	require.NoError(t, err)
-	require.NoError(t, client.SetPassword(ctx, tok, userID, realm, password, false))
+	require.NoError(t, client.SetPassword(ctx, tok, realm, userID, password, false))
 
 	jar, err := cookiejar.New(nil)
 	require.NoError(t, err)

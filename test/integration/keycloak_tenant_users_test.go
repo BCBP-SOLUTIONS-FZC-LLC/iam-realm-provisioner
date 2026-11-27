@@ -6,7 +6,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/Nerzal/gocloak/v13"
+	"github.com/Nerzal/gocloak/v15"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
@@ -76,9 +76,9 @@ func TestKeycloakAdmin_TenantScopedUserOps(t *testing.T) {
 	// re-added only when requiresMFA is true.
 	raw, tok := rawAdminClient(t, baseURL)
 	mfaUserID, err := raw.CreateUser(ctx, tok, realmName, gocloak.User{
-		Username: gocloak.StringP("mfa-user@example.com"), Email: gocloak.StringP("mfa-user@example.com"),
-		Enabled:     gocloak.BoolP(true),
-		Credentials: &[]gocloak.CredentialRepresentation{otpCredential(), webauthnCredential()},
+		Username: new("mfa-user@example.com"), Email: new("mfa-user@example.com"),
+		Enabled:     new(true),
+		Credentials: []gocloak.CredentialRepresentation{otpCredential(), webauthnCredential()},
 	})
 	require.NoError(t, err)
 	mfaUUID := uuid.MustParse(mfaUserID)
@@ -90,12 +90,12 @@ func TestKeycloakAdmin_TenantScopedUserOps(t *testing.T) {
 	resetUser, err := raw.GetUserByID(ctx, tok, realmName, mfaUserID)
 	require.NoError(t, err)
 	require.NotNil(t, resetUser.RequiredActions)
-	require.Contains(t, *resetUser.RequiredActions, "CONFIGURE_TOTP", "requiresMFA=true must re-add CONFIGURE_TOTP")
+	require.Contains(t, resetUser.RequiredActions, "CONFIGURE_TOTP", "requiresMFA=true must re-add CONFIGURE_TOTP")
 
 	mfaUserID2, err := raw.CreateUser(ctx, tok, realmName, gocloak.User{
-		Username: gocloak.StringP("mfa-user2@example.com"), Email: gocloak.StringP("mfa-user2@example.com"),
-		Enabled:     gocloak.BoolP(true),
-		Credentials: &[]gocloak.CredentialRepresentation{otpCredential()},
+		Username: new("mfa-user2@example.com"), Email: new("mfa-user2@example.com"),
+		Enabled:     new(true),
+		Credentials: []gocloak.CredentialRepresentation{otpCredential()},
 	})
 	require.NoError(t, err)
 	mfaUUID2 := uuid.MustParse(mfaUserID2)
@@ -103,7 +103,7 @@ func TestKeycloakAdmin_TenantScopedUserOps(t *testing.T) {
 	resetUser2, err := raw.GetUserByID(ctx, tok, realmName, mfaUserID2)
 	require.NoError(t, err)
 	if resetUser2.RequiredActions != nil {
-		require.NotContains(t, *resetUser2.RequiredActions, "CONFIGURE_TOTP", "requiresMFA=false must not re-add CONFIGURE_TOTP")
+		require.NotContains(t, resetUser2.RequiredActions, "CONFIGURE_TOTP", "requiresMFA=false must not re-add CONFIGURE_TOTP")
 	}
 
 	require.NoError(t, admin.HardDeleteUsersInRealm(ctx, realmName, tenantA))
