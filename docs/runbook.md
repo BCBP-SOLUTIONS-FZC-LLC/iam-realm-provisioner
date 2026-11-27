@@ -77,7 +77,7 @@ This is intentionally an operator-run manual procedure, not an API endpoint — 
 - `Fail`/`Complete` ran on the request context, so a request cut off by the 30s deadline or a client disconnect could not record its outcome. They now run detached from it (`IdempotencyRepository`).
 - A crash or SIGKILL mid-request left nothing to record the outcome. `Begin` now **reclaims an `in_progress` row older than the lease** (`IDEMPOTENCY_IN_PROGRESS_LEASE`, 15m). The next retry with the same key re-runs the operation, and every step is a Keycloak-effect-first reconcile, so an already-applied step replays as a no-op.
 
-A `409` within the lease is expected: the original execution may still be running. RP-3 conversions in particular continue detached for up to `CONVERT_TIMEOUT` (10m) after the caller's request times out, and the retry replays the result once they finish.
+A `409` within the lease is expected: the original execution may still be running. RP-3 conversions and RP-4 reverts in particular continue detached for up to `CONVERT_TIMEOUT` (10m) after the caller's request times out, and the retry replays the result once they finish.
 
 **Diagnosis** (keys stuck past the lease mean something else is wrong — e.g. the clock or the lease setting):
 ```sql

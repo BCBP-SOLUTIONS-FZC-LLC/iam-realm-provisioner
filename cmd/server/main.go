@@ -540,7 +540,7 @@ func main() {
 	// deploy/helm/values.yaml) — matching iam-org-membership:
 	//   1. in parallel: HTTP Shutdown (≤ 30s, the request timeout), every SQS
 	//      consumer's Stop (each ≤ SQS_DRAIN_TIMEOUT, 15s) and detached RP-3
-	//      conversions (≤ the same 30s) — stop new work, drain in-flight;
+	//      conversions and RP-4 reverts (≤ the same 30s) — stop new work, drain in-flight;
 	//   2. outbox.Stop (≤ OUTBOX_DRAIN_TIMEOUT, 30s) — publishes committed
 	//      events, after the producers above so none can enqueue past it —
 	//      in parallel with the platform-audit Runner's Stop

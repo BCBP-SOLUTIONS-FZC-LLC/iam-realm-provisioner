@@ -66,7 +66,7 @@ iam-realm-provisioner/
 │   │   │   └── logger.go               # Logger, SlogStyleLogger, NewSlogStyleLogger
 │   │   └── service/                    # use cases — domain+port+requestctx+observability only
 │   │       ├── provisioning_service.go # RP-1/2/3/4/17 (ProvisionTrial, ProvisionDirect, Convert, CreateInvitedUser,
-│   │       │                          #   RP-3 runs detached from the request (CONVERT_TIMEOUT), Drain waits for it at shutdown;
+│   │       │                          #   RP-3 and RP-4 run detached from the request (CONVERT_TIMEOUT), Drain waits for them at shutdown;
 │   │       │                          #   RevertConversion, RefreshServiceAccountKeys); mintPlatformAutomation is the
 │   │       │                          #   shared RP-1/2/3/4 mint helper (§2.5) — Convert also retires the tenant's old
 │   │       │                          #   shared-realm client on success; RevertConversion re-mints one back into the
@@ -82,7 +82,7 @@ iam-realm-provisioner/
 │       │   ├── http/                   # Gin handlers — router.go is the single source of truth for the route table
 │       │   │   ├── router.go           # NewRouter: infra routes, docs routes, /api/v1/internal/* (RP-1..RP-17)
 │       │   │   ├── handlers.go / lifecycle_handler.go / idp_handler.go / internal_handler.go
-│       │   │   ├── middleware.go       # GUCBridgeMiddleware, RequireIdempotencyKey, RequireSystemRole, RequireOperatorRole, RequireTenantMatch, RequireJSONContentType
+│       │   │   ├── middleware.go       # GUCBridgeMiddleware, RequireIdempotencyKey, RequireSystemRole, RequireSystemOrCommercial, RequireCommercialSystem, RequireOperatorRole, RequireTenantMatch, RequireJSONContentType
 │       │   │   ├── errors.go           # domain.Error -> gincommon.ErrorResponse mapping
 │       │   │   ├── asyncapi.go         # interactive dashboard + raw-YAML serving for the embedded api/asyncapi.yaml, at /asyncapi, /asyncapi.yaml
 │       │   │   └── swagger_theme.go / swagger_initializer.go  # custom-themed assets for GET /swagger/*any (swag-generated OpenAPI 2.0 UI, all 17 RP-1..RP-17 handlers)
@@ -118,7 +118,7 @@ iam-realm-provisioner/
 │                                        # metrics-registry-lint.sh, smoke-tests.sh, release/schema-gov helper scripts
 ├── .githooks/pre-commit                # tidy + fmt-check + vet + lint; installed via `make setup`/`make install-hooks`
 ├── test/{unit,postgres,integration,e2e,load,dbseed}/
-├── docs/lld/                           # LLD v1.55 (names frozen at v1.0)
+├── docs/lld/                           # LLD v1.57 (names frozen at v1.0)
 ├── docs/observability/                 # Observability Standard README, generated metric-registry.md, migration.md, runbooks.md (one entry per alert)
 ├── docs/runbook.md                     # operator procedures for the headline incident scenarios (§24)
 ├── docs/runbook-schema-registry.md     # schema-governance operator runbook (shared iam-tenant-events registry)

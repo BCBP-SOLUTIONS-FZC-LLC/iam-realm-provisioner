@@ -105,6 +105,11 @@ definitions:
         maxLength: 128
         type: string
       plan:
+        description: The plan the tenant converts to; any other value is 400 invalid_request.
+        enum:
+        - starter
+        - pro
+        - enterprise
         maxLength: 32
         type: string
     required:
@@ -468,20 +473,20 @@ paths:
           schema:
             $ref: '#/definitions/service.ConvertResult'
         "400":
-          description: invalid_request OR missing_idempotency_key
+          description: INVALID_REQUEST OR MISSING_IDEMPOTENCY_KEY
           schema:
             $ref: '#/definitions/http.ProblemResponse'
         "403":
-          description: insufficient_role (caller not in CD-19 allow-list)
+          description: INSUFFICIENT_ROLE (caller not in CD-19 allow-list)
           schema:
             $ref: '#/definitions/http.ProblemResponse'
         "404":
-          description: tenant_realm_not_found
+          description: TENANT_REALM_NOT_FOUND
           schema:
             $ref: '#/definitions/http.ProblemResponse'
         "409":
-          description: operation_in_progress OR realm_already_dedicated OR realm_name_unavailable
-            OR tenant_offboarded OR optimistic_lock_conflict OR credential_replay_expired
+          description: OPERATION_IN_PROGRESS OR REALM_ALREADY_DEDICATED OR REALM_NAME_UNAVAILABLE
+            OR TENANT_OFFBOARDED OR OPTIMISTIC_LOCK_CONFLICT
           schema:
             $ref: '#/definitions/http.ProblemResponse'
         "500":
@@ -489,11 +494,11 @@ paths:
           schema:
             $ref: '#/definitions/http.ProblemResponse'
         "502":
-          description: conversion_failed
+          description: CONVERSION_FAILED (incl. a failed Token Service mint) OR KEYCLOAK_UNAVAILABLE
           schema:
             $ref: '#/definitions/http.ProblemResponse'
         "503":
-          description: db_unavailable OR keycloak_unavailable OR token_service_unavailable
+          description: DB_UNAVAILABLE OR REQUEST_TIMEOUT
           schema:
             $ref: '#/definitions/http.ProblemResponse'
       security:
@@ -705,10 +710,10 @@ paths:
         — never a silent 0 that could permit an SSO-losing plan downgrade (CD-20).
         Named callers: Core (iam-org-membership, iam-system principal, I-18 plan-change-check
         — reads idp_count to block an SSO-losing plan downgrade, CD-20), Billing (commercial-system
-        principal, CD-19 allow-list — interim SSO guard), Signup BFF, Org & Membership
-        (both iam-system). CD-19 NetworkPolicy and mesh AuthorizationPolicy (billing
-        namespace → this route) are implemented in deploy/helm/templates/. Read-only;
-        no side effects.'
+        principal, CD-19 allow-list — the B-O7 operator saga view; Billing''s SSO-downgrade
+        guard is Core''s I-18), Org & Membership (iam-system). CD-19 NetworkPolicy
+        and mesh AuthorizationPolicy (billing namespace → this route) are implemented
+        in deploy/helm/templates/. Read-only; no side effects.'
       parameters:
       - description: Tenant UUID
         format: uuid
@@ -725,6 +730,11 @@ paths:
             $ref: '#/definitions/service.GetRealmResult'
         "400":
           description: INVALID_REQUEST
+          schema:
+            $ref: '#/definitions/http.ProblemResponse'
+        "403":
+          description: INSUFFICIENT_ROLE (caller is neither iam-system nor commercial-system)
+            OR TENANT_MISMATCH
           schema:
             $ref: '#/definitions/http.ProblemResponse'
         "404":
@@ -799,19 +809,23 @@ paths:
       consumes:
       - application/json
       description: 'Rolls back a conversion within the 7-day revert window. Migrates
-        users back to the shared trial realm and deletes the dedicated realm. Named
-        callers: Billing (commercial-system principal, CD-19 allow-list — on fraud/chargeback
+        users back to the shared trial realm and deletes the dedicated realm. Sole
+        caller: Billing (commercial-system principal, CD-19 — on fraud/chargeback
         dispute; which Stripe signal triggers the call is a Billing-side decision,
-        CD-10). 7-day window is enforced for ALL callers including commercial-system
-        (409 revert_window_expired). Audit actor: the caller''s principal is logged.
-        Body is optional; reason is informational only.'
+        CD-10); iam-system gets 403 insufficient_role, since a revert Billing did
+        not start would leave its subscription active (LLD §5.4.1). The 7-day window
+        is enforced (409 revert_window_expired). Runs detached from the request like
+        RP-3: if the request ends first the caller gets 409 operation_in_progress
+        and a retry with the same Idempotency-Key replays the result. Audit actor:
+        the caller''s principal is logged. Body is optional; reason is accepted but
+        discarded (never stored or logged).'
       parameters:
       - description: Tenant UUID
         format: uuid
         in: path
         name: id
         type: string
-      - description: Optional revert reason
+      - description: Optional revert reason (discarded)
         in: body
         name: request
         schema:
@@ -824,27 +838,35 @@ paths:
           schema:
             $ref: '#/definitions/service.RevertConversionResult'
         "400":
-          description: invalid_request OR missing_idempotency_key
+          description: INVALID_REQUEST OR MISSING_IDEMPOTENCY_KEY
+          schema:
+            $ref: '#/definitions/http.ProblemResponse'
+        "403":
+          description: INSUFFICIENT_ROLE (caller is not commercial-system)
           schema:
             $ref: '#/definitions/http.ProblemResponse'
         "404":
-          description: tenant_realm_not_found
+          description: TENANT_REALM_NOT_FOUND
           schema:
             $ref: '#/definitions/http.ProblemResponse'
         "409":
-          description: operation_in_progress OR revert_window_expired
+          description: OPERATION_IN_PROGRESS OR REVERT_WINDOW_EXPIRED OR OPTIMISTIC_LOCK_CONFLICT
           schema:
             $ref: '#/definitions/http.ProblemResponse'
         "500":
           description: Internal Server Error
           schema:
             $ref: '#/definitions/http.ProblemResponse'
+        "502":
+          description: CONVERSION_FAILED OR KEYCLOAK_UNAVAILABLE
+          schema:
+            $ref: '#/definitions/http.ProblemResponse'
         "503":
-          description: db_unavailable OR keycloak_unavailable OR token_service_unavailable
+          description: DB_UNAVAILABLE OR REQUEST_TIMEOUT
           schema:
             $ref: '#/definitions/http.ProblemResponse'
       security:
-      - SystemRole: []
+      - CommercialRole: []
       - TenantID: []
       - IdempotencyKey: []
       summary: RP-4 — Revert trial-to-dedicated conversion
@@ -1220,6 +1242,12 @@ paths:
       tags:
       - Provisioning
 securityDefinitions:
+  CommercialRole:
+    description: 'Must contain "commercial-system" (Billing, CD-19). RP-4 only: "iam-system"
+      gets 403 insufficient_role (LLD rev 1.57, RP-D31).'
+    in: header
+    name: x-tenant-roles
+    type: apiKey
   IdempotencyKey:
     description: Caller-supplied UUID v4. Required on all mutating endpoints. Reusing
       a key for a completed operation replays the stored result.
@@ -1234,8 +1262,8 @@ securityDefinitions:
     name: x-tenant-roles
     type: apiKey
   SystemRole:
-    description: Must contain "iam-system". Injected by the API gateway / mesh; never
-      set by callers directly.
+    description: Must contain "iam-system" (RP-3 and RP-11 also accept "commercial-system",
+      CD-19). Injected by the API gateway / mesh; never set by callers directly.
     in: header
     name: x-tenant-roles
     type: apiKey

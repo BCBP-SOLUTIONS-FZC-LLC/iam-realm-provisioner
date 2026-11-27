@@ -18,7 +18,12 @@
 // @securityDefinitions.apikey SystemRole
 // @in                         header
 // @name                       x-tenant-roles
-// @description                Must contain "iam-system". Injected by the API gateway / mesh; never set by callers directly.
+// @description                Must contain "iam-system" (RP-3 and RP-11 also accept "commercial-system", CD-19). Injected by the API gateway / mesh; never set by callers directly.
+//
+// @securityDefinitions.apikey CommercialRole
+// @in                         header
+// @name                       x-tenant-roles
+// @description                Must contain "commercial-system" (Billing, CD-19). RP-4 only: "iam-system" gets 403 insufficient_role (LLD rev 1.57, RP-D31).
 //
 // @securityDefinitions.apikey TenantID
 // @in                         header

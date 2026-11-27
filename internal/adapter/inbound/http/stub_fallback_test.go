@@ -30,7 +30,7 @@ func TestNilServiceFallsBackToStub501(t *testing.T) {
 		{"RP-1 provision-trial", http.MethodPost, provisionTrialPath, withHeader(sysHeaders(), "Idempotency-Key", "k1"), ""},
 		{"RP-2 provision-direct", http.MethodPost, provisionDirectPath, withHeader(sysHeaders(), "Idempotency-Key", "k2"), ""},
 		{"RP-3 convert", http.MethodPost, convertPath(tenantID), withHeader(sysHeaders(), "Idempotency-Key", "k3"), ""},
-		{"RP-4 revert-conversion", http.MethodPost, revertPath(tenantID), withHeader(sysHeaders(), "Idempotency-Key", "k4"), ""},
+		{"RP-4 revert-conversion", http.MethodPost, revertPath(tenantID), withHeader(commercialHeaders(), "Idempotency-Key", "k4"), ""},
 		{"RP-5 create invited user", http.MethodPost, invitedUserPath(tenantID), withHeader(sysHeaders(), "Idempotency-Key", "k5"), ""},
 		{"RP-6 configure idp", http.MethodPut, idpPath(tenantID), withHeader(sysHeaders(), "Idempotency-Key", "k6"), ""},
 		{"RP-7 remove idp", http.MethodDelete, idpAliasPath(tenantID, "alias"), sysHeaders(), ""},

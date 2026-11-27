@@ -119,7 +119,7 @@ func RequireJSONContentType() gin.HandlerFunc {
 // RequireSystemRole gates /api/v1/internal/* to the reserved iam-system
 // principal. NetworkPolicy + mTLS is the primary defense; this middleware
 // is defense-in-depth (§10.3, §10.6).
-// All routes use this except RP-3/RP-4/RP-11 which use RequireSystemOrCommercial.
+// All routes use this except RP-3/RP-11 (RequireSystemOrCommercial) and RP-4 (RequireCommercialSystem).
 func RequireSystemRole() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		rc, ok := requestctx.FromContext(c.Request.Context())
@@ -131,22 +131,41 @@ func RequireSystemRole() gin.HandlerFunc {
 	}
 }
 
-// RequireSystemOrCommercial gates the three Commercial-caller routes (CD-19):
+// RequireSystemOrCommercial gates the two Commercial-caller routes that
+// iam-system may also call (CD-19):
 //
 //	POST /api/v1/internal/tenants/:id/convert            (RP-3)
-//	POST /api/v1/internal/tenants/:id/revert-conversion  (RP-4)
 //	GET  /api/v1/internal/tenants/:id/realm              (RP-11)
 //
 // It accepts iam-system (existing callers) OR commercial-system (Billing,
-// CD-19). All other /internal/* routes remain gated by RequireSystemRole
-// (iam-system only) — commercial-system callers hitting those routes receive
-// 403 insufficient_role. NetworkPolicy + mesh AuthorizationPolicy are the
+// CD-19). RP-4 is Billing's alone (RequireCommercialSystem). All other
+// /internal/* routes remain gated by RequireSystemRole (iam-system only) —
+// commercial-system callers hitting those routes receive 403
+// insufficient_role. NetworkPolicy + mesh AuthorizationPolicy are the
 // primary enforcement layer; this middleware is defense-in-depth.
 func RequireSystemOrCommercial() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		rc, ok := requestctx.FromContext(c.Request.Context())
 		if !ok || (!rc.IsSystem() && !rc.IsCommercial()) {
-			gincommon.AbortWithProblem(c, problem.NewError(realmInsufficientRole, "route requires iam-system or commercial-system role (CD-19 allow-list: RP-3, RP-4, RP-11)"))
+			gincommon.AbortWithProblem(c, problem.NewError(realmInsufficientRole, "route requires iam-system or commercial-system role (CD-19 allow-list: RP-3, RP-11)"))
+			return
+		}
+		c.Next()
+	}
+}
+
+// RequireCommercialSystem gates RP-4 (POST /tenants/:id/revert-conversion)
+// to commercial-system (Billing) alone. Billing learns of a reversal only
+// from its own B-O8 call — it does not consume TrialReactivated — so a
+// revert anyone else started would leave Billing's subscription active on a
+// tenant that is back on trial (LLD §5.4.1). iam-system gets 403
+// insufficient_role. The Istio DENY policy for every other principal on
+// */revert-conversion is the network-layer twin; this is defense-in-depth.
+func RequireCommercialSystem() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		rc, ok := requestctx.FromContext(c.Request.Context())
+		if !ok || !rc.IsCommercial() {
+			gincommon.AbortWithProblem(c, problem.NewError(realmInsufficientRole, "route requires commercial-system role (RP-4 is Billing's alone)"))
 			return
 		}
 		c.Next()

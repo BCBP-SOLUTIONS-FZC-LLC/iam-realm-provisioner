@@ -16,7 +16,7 @@ const SystemActorID = "00000000-0000-0000-0000-0000000000a1"
 
 // CommercialActorID is the reserved sentinel for the commercial-system
 // principal (CD-19) — the identity Billing presents when calling RP-3/RP-4
-// (conversion saga) and RP-11 (realm info / SSO-downgrade guard). This value
+// (conversion saga) and RP-11 (realm info, the B-O7 operator saga view). This value
 // is canonical across all IAM services (iam-org-membership, iam-realm-provisioner,
 // iam-catalog-admin) — every service MUST use exactly this UUID so audit-log
 // entries from any side share a consistent actor ID. Verified against Core's

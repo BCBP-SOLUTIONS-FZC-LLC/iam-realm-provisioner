@@ -174,6 +174,8 @@ POST /tenants/:id/convert {plan, billing_subscription_id, payment_method_id (acc
 
 ## RP-4: Revert Conversion
 
+**Billing only, and detached (LLD rev 1.57, RP-D30/RP-D31).** `RequireCommercialSystem` admits only `commercial-system` (`iam-system` → `403`; the chart's `-rp4-billing-only` Istio DENY policy refuses every other principal). Once the key is claimed the body below (`revertConversionClaimed`) runs on `context.WithoutCancel` bounded by `CONVERT_TIMEOUT`, exactly as RP-3: a request that ends first gets `409 operation_in_progress` and the retry replays the stored result; refused while draining; a panic fails the key; `Drain` waits for it. The body's `reason` is discarded unread.
+
 ```
 POST /tenants/:id/revert-conversion
   current.Strategy != "dedicated" -> 400 invalid_request

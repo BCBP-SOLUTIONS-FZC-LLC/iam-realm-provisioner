@@ -39,7 +39,7 @@ func NewLifecycleService(
 }
 
 // WithIdpConfigs attaches the IdP-config repository so RP-11 can include
-// idp_count in its response (CD-20: interim idp_count guard for plan-change-check).
+// idp_count in its response (CD-20: idp_count for Core's I-18 plan-change-check).
 func (s *LifecycleService) WithIdpConfigs(idpCfg port.IdpConfigRepository) *LifecycleService {
 	s.idpCfg = idpCfg
 	return s
@@ -76,7 +76,7 @@ func (s *LifecycleService) completeIdempotency(ctx context.Context, idempotencyK
 // GetRealmResult is the RP-11 response body (§5.1, CD-20).
 // idp_count is the number of active (status='active') SAML/OIDC IdP
 // configurations for the tenant. Callers: Core (I-18 plan-change-check
-// SSO-downgrade guard, CD-20), Billing (interim guard, CD-20; network
+// SSO-downgrade guard, CD-20), Billing (B-O7 operator saga view, CD-19; network
 // CD-19 NetworkPolicy + mesh AuthorizationPolicy implemented in deploy/helm/templates/),
 // Signup BFF, Org & Membership (both iam-system).
 //

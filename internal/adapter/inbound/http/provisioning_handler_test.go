@@ -469,6 +469,23 @@ func TestConvert_MalformedJSONBody(t *testing.T) {
 	assertStatusAndCode(t, rec, http.StatusBadRequest, "VALIDATION_FAILED")
 }
 
+// RP-3 checks plan against the enum, as RP-1/RP-2 do, before any work is
+// claimed (the fakes are nil — a bypass would panic).
+func TestConvert_UnknownPlan_InvalidRequest(t *testing.T) {
+	d := newServiceDeps()
+	headers := withHeader(commercialHeaders(), "Idempotency-Key", "convert-gold")
+	rec := doRequest(d.engine(), http.MethodPost, convertPath(uuid.New()), headers, `{"plan":"gold"}`)
+	assertStatusAndCode(t, rec, http.StatusBadRequest, "INVALID_REQUEST")
+}
+
+// RP-4 is Billing's alone: iam-system is refused before the key is claimed.
+func TestRevertConversion_IAMSystem_Forbidden(t *testing.T) {
+	d := newServiceDeps()
+	headers := withHeader(sysHeaders(), "Idempotency-Key", "revert-sys")
+	rec := doRequest(d.engine(), http.MethodPost, revertPath(uuid.New()), headers, "")
+	assertStatusAndCode(t, rec, http.StatusForbidden, "INSUFFICIENT_ROLE")
+}
+
 // ── RP-4: revert-conversion ──────────────────────────────────────────────
 
 func revertPath(id uuid.UUID) string {
@@ -489,7 +506,7 @@ func TestRevertConversion_Happy(t *testing.T) {
 		return false, nil
 	}
 	d.keycloak.DeleteRealmIfExistsFn = func(ctx context.Context, realmName string) error { return nil }
-	headers := withHeader(sysHeaders(), "Idempotency-Key", "revert-1")
+	headers := withHeader(commercialHeaders(), "Idempotency-Key", "revert-1")
 	rec := doRequest(d.engine(), http.MethodPost, revertPath(tenantID), headers, `{"reason":"customer request"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -513,7 +530,7 @@ func TestRevertConversion_EmptyBodyIsOptional(t *testing.T) {
 	d.putRealm(realm)
 	d.keycloak.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) { return nil, nil }
 	d.keycloak.DeleteRealmIfExistsFn = func(ctx context.Context, realmName string) error { return nil }
-	headers := withHeader(sysHeaders(), "Idempotency-Key", "revert-2")
+	headers := withHeader(commercialHeaders(), "Idempotency-Key", "revert-2")
 	rec := doRequest(d.engine(), http.MethodPost, revertPath(tenantID), headers, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 with empty body, got %d: %s", rec.Code, rec.Body.String())
@@ -527,7 +544,7 @@ func TestRevertConversion_WindowExpired(t *testing.T) {
 	realm := dedicatedRealm(tenantID, "kc-shard-1")
 	realm.ConvertedAt = &convertedAt
 	d.putRealm(realm)
-	headers := withHeader(sysHeaders(), "Idempotency-Key", "revert-3")
+	headers := withHeader(commercialHeaders(), "Idempotency-Key", "revert-3")
 	rec := doRequest(d.engine(), http.MethodPost, revertPath(tenantID), headers, "")
 	assertStatusAndCode(t, rec, http.StatusConflict, "REVERT_WINDOW_EXPIRED")
 }
@@ -536,14 +553,14 @@ func TestRevertConversion_NotDedicated_InvalidRequest(t *testing.T) {
 	d := newServiceDeps()
 	tenantID := uuid.New()
 	d.putRealm(sharedRealm(tenantID))
-	headers := withHeader(sysHeaders(), "Idempotency-Key", "revert-4")
+	headers := withHeader(commercialHeaders(), "Idempotency-Key", "revert-4")
 	rec := doRequest(d.engine(), http.MethodPost, revertPath(tenantID), headers, "")
 	assertStatusAndCode(t, rec, http.StatusBadRequest, "INVALID_REQUEST")
 }
 
 func TestRevertConversion_TenantRealmNotFound(t *testing.T) {
 	d := newServiceDeps()
-	headers := withHeader(sysHeaders(), "Idempotency-Key", "revert-5")
+	headers := withHeader(commercialHeaders(), "Idempotency-Key", "revert-5")
 	rec := doRequest(d.engine(), http.MethodPost, revertPath(uuid.New()), headers, "")
 	assertStatusAndCode(t, rec, http.StatusNotFound, "TENANT_REALM_NOT_FOUND")
 }
@@ -559,20 +576,20 @@ func TestRevertConversion_KeycloakUnavailableOnDelete(t *testing.T) {
 	d.keycloak.DeleteRealmIfExistsFn = func(ctx context.Context, realmName string) error {
 		return domain.NewError(domain.ErrKeycloakUnavailable, "down")
 	}
-	headers := withHeader(sysHeaders(), "Idempotency-Key", "revert-6")
+	headers := withHeader(commercialHeaders(), "Idempotency-Key", "revert-6")
 	rec := doRequest(d.engine(), http.MethodPost, revertPath(tenantID), headers, "")
 	assertStatusAndCode(t, rec, http.StatusBadGateway, "KEYCLOAK_UNAVAILABLE")
 }
 
 func TestRevertConversion_MissingIdempotencyKey(t *testing.T) {
 	d := newServiceDeps()
-	rec := doRequest(d.engine(), http.MethodPost, revertPath(uuid.New()), sysHeaders(), "")
+	rec := doRequest(d.engine(), http.MethodPost, revertPath(uuid.New()), commercialHeaders(), "")
 	assertStatusAndCode(t, rec, http.StatusBadRequest, "MISSING_IDEMPOTENCY_KEY")
 }
 
 func TestRevertConversion_InvalidTenantIDInPath(t *testing.T) {
 	d := newServiceDeps()
-	headers := withHeader(sysHeaders(), "Idempotency-Key", "revert-7")
+	headers := withHeader(commercialHeaders(), "Idempotency-Key", "revert-7")
 	rec := doRequest(d.engine(), http.MethodPost, "/api/v1/internal/tenants/not-a-uuid/revert-conversion", headers, "")
 	assertStatusAndCode(t, rec, http.StatusBadRequest, "INVALID_REQUEST")
 }
