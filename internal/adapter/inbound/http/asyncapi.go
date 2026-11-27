@@ -796,8 +796,8 @@ func walkYAML(node *yaml.Node, keys ...string) string {
 	if node == nil || len(keys) == 0 {
 		return ""
 	}
-	target := keys[0]
-	rest := keys[1:]
+	target := keys[0] //nolint:gosec // G602 false positive: len(keys) == 0 returned above
+	rest := keys[1:]  //nolint:gosec // G602 false positive: len(keys) == 0 returned above
 
 	n := node
 	if n.Kind == yaml.DocumentNode && len(n.Content) > 0 {

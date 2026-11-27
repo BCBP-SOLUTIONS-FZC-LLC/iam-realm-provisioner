@@ -8,7 +8,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/Nerzal/gocloak/v13"
+	"github.com/Nerzal/gocloak/v15"
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/core/domain"
@@ -60,10 +60,10 @@ func buildCredential(hashedPasswordSeed string) (*gocloak.CredentialRepresentati
 		return nil, fmt.Errorf("hashed_password_seed: marshal credentialData: %w", err)
 	}
 	return &gocloak.CredentialRepresentation{
-		Type:           gocloak.StringP("password"),
-		SecretData:     gocloak.StringP(string(secretData)),
-		CredentialData: gocloak.StringP(string(credentialData)),
-		Temporary:      gocloak.BoolP(false),
+		Type:           new("password"),
+		SecretData:     new(string(secretData)),
+		CredentialData: new(string(credentialData)),
+		Temporary:      new(false),
 	}, nil
 }
 
@@ -74,19 +74,19 @@ func buildUser(req port.CreateUserRequest) (gocloak.User, error) {
 		Email:         &req.Email,
 		FirstName:     &first,
 		LastName:      &last,
-		Enabled:       gocloak.BoolP(true),
-		EmailVerified: gocloak.BoolP(req.EmailVerified),
-		Attributes:    &map[string][]string{tenantIDAttribute: {req.TenantID.String()}},
+		Enabled:       new(true),
+		EmailVerified: new(req.EmailVerified),
+		Attributes:    map[string][]string{tenantIDAttribute: {req.TenantID.String()}},
 	}
 	if len(req.RequiredActions) > 0 {
-		u.RequiredActions = &req.RequiredActions
+		u.RequiredActions = req.RequiredActions
 	}
 	if req.HashedPasswordSeed != "" {
 		cred, err := buildCredential(req.HashedPasswordSeed)
 		if err != nil {
 			return gocloak.User{}, err
 		}
-		u.Credentials = &[]gocloak.CredentialRepresentation{*cred}
+		u.Credentials = []gocloak.CredentialRepresentation{*cred}
 	}
 	return u, nil
 }
@@ -136,15 +136,15 @@ func (a *Admin) CreateTrialUser(ctx context.Context, req port.CreateUserRequest)
 // cost the "back to application" button, never the email itself.
 func (a *Admin) sendVerifyEmail(ctx context.Context, tok, id string, link *port.ActionLink) {
 	if link != nil {
-		err := a.client.SendVerifyEmail(ctx, tok, id, a.cfg.SharedRealm, gocloak.SendVerificationMailParams{
-			ClientID: gocloak.StringP(link.ClientID), RedirectURI: gocloak.StringP(link.RedirectURI),
+		err := a.client.SendVerifyEmail(ctx, tok, a.cfg.SharedRealm, id, gocloak.SendVerificationMailParams{
+			ClientID: new(link.ClientID), RedirectURI: new(link.RedirectURI),
 		})
 		if err == nil {
 			return
 		}
 		a.log.Warn("send verify email with link failed, retrying without it", map[string]any{"error": err.Error(), "user_id": id})
 	}
-	if err := a.client.SendVerifyEmail(ctx, tok, id, a.cfg.SharedRealm); err != nil {
+	if err := a.client.SendVerifyEmail(ctx, tok, a.cfg.SharedRealm, id); err != nil {
 		a.log.Warn("send verify email failed", map[string]any{"error": err.Error(), "user_id": id})
 	}
 }
@@ -184,13 +184,13 @@ func (a *Admin) SendActionsEmail(ctx context.Context, realmName string, userID u
 		return wrapErr("send_actions_email: token", err)
 	}
 	params := gocloak.ExecuteActionsEmail{
-		UserID:   gocloak.StringP(userID.String()),
-		Actions:  &actions,
-		Lifespan: gocloak.IntP(int(lifespan.Seconds())),
+		UserID:   new(userID.String()),
+		Actions:  actions,
+		Lifespan: new(int(lifespan.Seconds())),
 	}
 	if link != nil {
-		params.ClientID = gocloak.StringP(link.ClientID)
-		params.RedirectURI = gocloak.StringP(link.RedirectURI)
+		params.ClientID = new(link.ClientID)
+		params.RedirectURI = new(link.RedirectURI)
 	}
 	return wrapErr("send_actions_email", a.client.ExecuteActionsEmail(ctx, tok, realmName, params))
 }
@@ -234,7 +234,7 @@ func (a *Admin) FindUserByEmail(ctx context.Context, realmName, email string) (e
 	}
 	existing = &port.ExistingUser{ID: id}
 	if users[0].Attributes != nil {
-		if vals, ok := (*users[0].Attributes)[tenantIDAttribute]; ok && len(vals) > 0 {
+		if vals, ok := users[0].Attributes[tenantIDAttribute]; ok && len(vals) > 0 {
 			if tid, parseErr := uuid.Parse(vals[0]); parseErr == nil {
 				existing.TenantID = tid
 			}
@@ -288,7 +288,7 @@ func (a *Admin) MigrateUser(ctx context.Context, sourceRealm, targetRealm string
 
 	var actions []string
 	if src.RequiredActions != nil {
-		actions = append(actions, *src.RequiredActions...)
+		actions = append(actions, src.RequiredActions...)
 	}
 	addAction := func(a string) {
 		if !slices.Contains(actions, a) {
@@ -309,14 +309,14 @@ func (a *Admin) MigrateUser(ctx context.Context, sourceRealm, targetRealm string
 			addAction("webauthn-register")
 		}
 	}
-	var roles *[]string
+	var roles []string
 	if holdsMFA {
-		roles = &[]string{RequiresMFARoleName}
+		roles = []string{RequiresMFARoleName}
 	}
 	target := *src
-	target.ID = gocloak.StringP(keycloakUserID.String()) // sub
+	target.ID = new(keycloakUserID.String()) // sub
 	target.Credentials = nil
-	target.RequiredActions = &actions
+	target.RequiredActions = actions
 	target.RealmRoles = roles
 
 	// A restored user has lost their credentials too (the delete took
@@ -415,7 +415,7 @@ func (a *Admin) usersByTenantAttribute(ctx context.Context, tok, realmName strin
 	var all []*gocloak.User
 	for first := 0; ; first += usersPageSize {
 		page, err := a.client.GetUsers(ctx, tok, realmName, gocloak.GetUsersParams{
-			Q: &q, First: gocloak.IntP(first), Max: gocloak.IntP(usersPageSize),
+			Q: &q, First: new(first), Max: new(usersPageSize),
 		})
 		if err != nil {
 			return nil, err
@@ -486,7 +486,7 @@ func (a *Admin) DisableUsersInRealm(ctx context.Context, realmName string, tenan
 		return wrapErr("disable_users: list", err)
 	}
 	for _, u := range users {
-		u.Enabled = gocloak.BoolP(false)
+		u.Enabled = new(false)
 		if err := a.client.UpdateUser(ctx, tok, realmName, *u); err != nil {
 			return wrapErr("disable_users: update", err)
 		}
@@ -509,7 +509,7 @@ func (a *Admin) EnableUsersInRealm(ctx context.Context, realmName string, tenant
 		return wrapErr("enable_users: list", err)
 	}
 	for _, u := range users {
-		u.Enabled = gocloak.BoolP(true)
+		u.Enabled = new(true)
 		if err := a.client.UpdateUser(ctx, tok, realmName, *u); err != nil {
 			return wrapErr("enable_users: update", err)
 		}

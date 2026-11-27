@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Nerzal/gocloak/v13"
+	"github.com/Nerzal/gocloak/v15"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
@@ -124,19 +124,19 @@ func TestKeycloak_RealmConverge_MFAFlowAndSettings(t *testing.T) {
 	newUser := func(name string, withOTP bool) string {
 		email := name + "-" + uuid.NewString()[:6] + "@example.com"
 		u := gocloak.User{
-			Username: &email, Email: &email, FirstName: gocloak.StringP("A"), LastName: gocloak.StringP("B"),
-			Enabled: gocloak.BoolP(true), EmailVerified: gocloak.BoolP(true),
+			Username: &email, Email: &email, FirstName: new("A"), LastName: new("B"),
+			Enabled: new(true), EmailVerified: new(true),
 		}
 		if withOTP {
-			u.Credentials = &[]gocloak.CredentialRepresentation{otpCredential()}
+			u.Credentials = []gocloak.CredentialRepresentation{otpCredential()}
 		}
 		id, err := client.CreateUser(ctx, tok, realm, u)
 		require.NoError(t, err)
-		require.NoError(t, client.SetPassword(ctx, tok, id, realm, password, false))
+		require.NoError(t, client.SetPassword(ctx, tok, realm, id, password, false))
 		return email
 	}
 	assign := func(email string) {
-		users, err := client.GetUsers(ctx, tok, realm, gocloak.GetUsersParams{Email: &email, Exact: gocloak.BoolP(true)})
+		users, err := client.GetUsers(ctx, tok, realm, gocloak.GetUsersParams{Email: &email, Exact: new(true)})
 		require.NoError(t, err)
 		require.Len(t, users, 1)
 		require.NoError(t, admin.AssignRequiresMFA(ctx, realm, uuid.MustParse(*users[0].ID)))
@@ -174,7 +174,7 @@ func TestKeycloak_EnsureSharedRealm_TurnsOnPasswordReset(t *testing.T) {
 	baseURL := startKeycloakContainer(t)
 	client, tok := rawAdminClient(t, baseURL)
 	_, err := client.CreateRealm(ctx, tok, gocloak.RealmRepresentation{
-		Realm: &realm, Enabled: gocloak.BoolP(true), ResetPasswordAllowed: gocloak.BoolP(false),
+		Realm: &realm, Enabled: new(true), ResetPasswordAllowed: new(false),
 	})
 	require.NoError(t, err)
 	// The adapter's first token is minted after the create, so it carries

@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/Nerzal/gocloak/v13"
+	"github.com/Nerzal/gocloak/v15"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -70,12 +70,12 @@ func TestWebClientConfigFromEnv(t *testing.T) {
 
 func TestWebClientConfig_Apply_ExactURIsKeepsOtherAttributes(t *testing.T) {
 	cfg := WebClientConfig{ClientID: "tender-web", BaseURLs: []string{"https://app.example", "https://staging.example"}}
-	c := gocloak.Client{Attributes: &map[string]string{"pkce.code.challenge.method": "S256"}}
+	c := gocloak.Client{Attributes: map[string]string{"pkce.code.challenge.method": "S256"}}
 	cfg.apply(&c)
-	assert.Equal(t, []string{"https://app.example/*", "https://staging.example/*"}, *c.RedirectURIs)
-	assert.Equal(t, []string{"https://app.example", "https://staging.example"}, *c.WebOrigins)
-	assert.Equal(t, "https://app.example/*##https://staging.example/*", (*c.Attributes)["post.logout.redirect.uris"])
-	assert.Equal(t, "S256", (*c.Attributes)["pkce.code.challenge.method"])
+	assert.Equal(t, []string{"https://app.example/*", "https://staging.example/*"}, c.RedirectURIs)
+	assert.Equal(t, []string{"https://app.example", "https://staging.example"}, c.WebOrigins)
+	assert.Equal(t, "https://app.example/*##https://staging.example/*", c.Attributes["post.logout.redirect.uris"])
+	assert.Equal(t, "S256", c.Attributes["pkce.code.challenge.method"])
 }
 
 // The image ships deploy/keycloak/realm-template.json (REALM_TEMPLATE_PATH)
@@ -100,9 +100,9 @@ func TestRealmTemplate_TenderWebHardened(t *testing.T) {
 	assert.False(t, *web.ImplicitFlowEnabled)
 	assert.False(t, *web.DirectAccessGrantsEnabled)
 	assert.False(t, *web.ServiceAccountsEnabled)
-	assert.Empty(t, *web.RedirectURIs, "no wildcard redirect in the template")
-	assert.Empty(t, *web.WebOrigins, `no "+" web origin in the template`)
-	assert.Equal(t, "S256", (*web.Attributes)["pkce.code.challenge.method"])
+	assert.Empty(t, web.RedirectURIs, "no wildcard redirect in the template")
+	assert.Empty(t, web.WebOrigins, `no "+" web origin in the template`)
+	assert.Equal(t, "S256", web.Attributes["pkce.code.challenge.method"])
 
 	raw, err := readRealmTemplate()
 	require.NoError(t, err)
@@ -140,12 +140,12 @@ type fakeRealm struct {
 func (f *fakeRealm) defaultScopes(id string) []gocloak.ClientScope {
 	names := []string{"web-origins", "acr", "profile", "roles", "basic", "email"}
 	if c := f.clients[id]; c != nil && c.DefaultClientScopes != nil {
-		names = *c.DefaultClientScopes
+		names = c.DefaultClientScopes
 	}
 	out := []gocloak.ClientScope{}
 	for _, n := range names {
 		if !slices.Contains(f.scopeMoves, id+"/"+n) {
-			out = append(out, gocloak.ClientScope{ID: gocloak.StringP("scope-" + n), Name: gocloak.StringP(n)})
+			out = append(out, gocloak.ClientScope{ID: new("scope-" + n), Name: new(n)})
 		}
 	}
 	return out
@@ -334,10 +334,10 @@ func assertAdminOnlyTenantID(t *testing.T, profile map[string]any) {
 
 func assertHardenedWebClient(t *testing.T, c gocloak.Client) {
 	t.Helper()
-	assert.Equal(t, []string{"https://app.example/*"}, *c.RedirectURIs)
-	assert.Equal(t, []string{"https://app.example"}, *c.WebOrigins)
-	assert.Equal(t, "S256", (*c.Attributes)["pkce.code.challenge.method"])
-	assert.Equal(t, "https://app.example/*", (*c.Attributes)["post.logout.redirect.uris"])
+	assert.Equal(t, []string{"https://app.example/*"}, c.RedirectURIs)
+	assert.Equal(t, []string{"https://app.example"}, c.WebOrigins)
+	assert.Equal(t, "S256", c.Attributes["pkce.code.challenge.method"])
+	assert.Equal(t, "https://app.example/*", c.Attributes["post.logout.redirect.uris"])
 	assert.True(t, *c.PublicClient)
 	assert.False(t, *c.ImplicitFlowEnabled)
 	assert.False(t, *c.DirectAccessGrantsEnabled)
@@ -375,14 +375,14 @@ func assertCreatedWithPublicClientClaims(t *testing.T, f *fakeRealm) {
 		c := f.clients["id-"+id]
 		require.NotNil(t, c, id)
 		require.NotNil(t, c.ProtocolMappers, id)
-		assert.Contains(t, *c.ProtocolMappers, audienceMapper(id), "%s puts itself in aud", id)
-		assert.Contains(t, *c.ProtocolMappers, idTokenNameMapper(), id)
-		assert.Contains(t, *c.ProtocolMappers, idTokenEmailMapper(), id)
+		assert.Contains(t, c.ProtocolMappers, audienceMapper(id), "%s puts itself in aud", id)
+		assert.Contains(t, c.ProtocolMappers, idTokenNameMapper(), id)
+		assert.Contains(t, c.ProtocolMappers, idTokenEmailMapper(), id)
 		require.NotNil(t, c.DefaultClientScopes, id)
-		assert.NotContains(t, *c.DefaultClientScopes, "profile", id)
-		assert.NotContains(t, *c.DefaultClientScopes, "email", id)
-		assert.Contains(t, *c.OptionalClientScopes, "profile", id)
-		assert.Contains(t, *c.OptionalClientScopes, "email", id)
+		assert.NotContains(t, c.DefaultClientScopes, "profile", id)
+		assert.NotContains(t, c.DefaultClientScopes, "email", id)
+		assert.Contains(t, c.OptionalClientScopes, "profile", id)
+		assert.Contains(t, c.OptionalClientScopes, "email", id)
 	}
 	gw := f.clients["id-tender-gateway"]
 	assert.Nil(t, gw.ProtocolMappers, "the confidential client gets no public-client mapper")
@@ -434,19 +434,19 @@ func TestEnsureSharedRealm_CreatesWhenAbsent(t *testing.T) {
 func TestEnsureSharedRealm_ConvergesExisting(t *testing.T) {
 	webID, mobileID := "id-tender-web", "id-tender-mobile"
 	f := newFakeRealm(true,
-		gocloak.Client{ID: &webID, ClientID: gocloak.StringP("tender-web"), PublicClient: gocloak.BoolP(true),
-			DirectAccessGrantsEnabled: gocloak.BoolP(true),
-			RedirectURIs:              &[]string{"https://*.bcbpsolutions.com/*"}, WebOrigins: &[]string{"+"},
-			Attributes: &map[string]string{"custom": "kept"},
-			ProtocolMappers: &[]gocloak.ProtocolMapperRepresentation{{
-				ID: gocloak.StringP("m1"), Name: gocloak.StringP("tenant_id"),
-				ProtocolMapper: gocloak.StringP("oidc-usermodel-attribute-mapper"),
-				Config:         &map[string]string{"user.attribute": "tenant_id", "claim.name": "tenant_id"},
+		gocloak.Client{ID: &webID, ClientID: new("tender-web"), PublicClient: new(true),
+			DirectAccessGrantsEnabled: new(true),
+			RedirectURIs:              []string{"https://*.bcbpsolutions.com/*"}, WebOrigins: []string{"+"},
+			Attributes: map[string]string{"custom": "kept"},
+			ProtocolMappers: []gocloak.ProtocolMapperRepresentation{{
+				ID: new("m1"), Name: new("tenant_id"),
+				ProtocolMapper: new("oidc-usermodel-attribute-mapper"),
+				Config:         map[string]string{"user.attribute": "tenant_id", "claim.name": "tenant_id"},
 			}}},
-		gocloak.Client{ID: &mobileID, ClientID: gocloak.StringP("tender-mobile"), PublicClient: gocloak.BoolP(true),
-			ProtocolMappers: &[]gocloak.ProtocolMapperRepresentation{func() gocloak.ProtocolMapperRepresentation {
+		gocloak.Client{ID: &mobileID, ClientID: new("tender-mobile"), PublicClient: new(true),
+			ProtocolMappers: []gocloak.ProtocolMapperRepresentation{func() gocloak.ProtocolMapperRepresentation {
 				m := tenantIDMapper()
-				m.ID = gocloak.StringP("m2")
+				m.ID = new("m2")
 				return m
 			}()}},
 	)
@@ -457,7 +457,7 @@ func TestEnsureSharedRealm_ConvergesExisting(t *testing.T) {
 	assert.Nil(t, f.created, "an existing realm is never re-created")
 	require.Len(t, f.updated, 1)
 	assertHardenedWebClient(t, f.updated[0])
-	assert.Equal(t, "kept", (*f.updated[0].Attributes)["custom"])
+	assert.Equal(t, "kept", f.updated[0].Attributes["custom"])
 	assert.Equal(t, 1, f.mapperUpdates, "the drifted tender-web mapper is rewritten")
 	assert.Equal(t, map[string]int{
 		"id-tender-web/audience": 1, "id-tender-mobile/audience": 1,
@@ -502,7 +502,7 @@ func TestEnsureSharedRealm_GetRealmError(t *testing.T) {
 
 func TestEnsureSharedRealm_UpdateClientError(t *testing.T) {
 	webID := "id-tender-web"
-	f := newFakeRealm(true, gocloak.Client{ID: &webID, ClientID: gocloak.StringP("tender-web")})
+	f := newFakeRealm(true, gocloak.Client{ID: &webID, ClientID: new("tender-web")})
 	a := newFakeAdmin(t, nil, func(mux *http.ServeMux) {
 		mux.HandleFunc("PUT "+realmPath("trial", "clients", webID), func(w http.ResponseWriter, _ *http.Request) {
 			writeJSON(w, http.StatusBadRequest, `{"errorMessage":"invalid redirect"}`)
@@ -533,7 +533,7 @@ func TestEnsureOptionalOnlyScopes_Errors(t *testing.T) {
 		{"add optional", "PUT", realmPath("trial", "clients", webID, "optional-client-scopes", "scope-profile"), "add_optional_scope profile"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newFakeRealm(true, gocloak.Client{ID: &webID, ClientID: gocloak.StringP("tender-web"), PublicClient: gocloak.BoolP(true)})
+			f := newFakeRealm(true, gocloak.Client{ID: &webID, ClientID: new("tender-web"), PublicClient: new(true)})
 			a := newFakeAdmin(t, nil, func(mux *http.ServeMux) {
 				mux.HandleFunc(tc.method+" "+tc.path, func(w http.ResponseWriter, _ *http.Request) {
 					writeJSON(w, http.StatusForbidden, `{}`)
@@ -557,13 +557,13 @@ func TestEnsureOptionalOnlyScopes_Errors(t *testing.T) {
 func driftedSharedRealm() *fakeRealm {
 	webID, mobileID := "id-tender-web", "id-tender-mobile"
 	return newFakeRealm(true,
-		gocloak.Client{ID: &webID, ClientID: gocloak.StringP("tender-web"), PublicClient: gocloak.BoolP(true),
-			ProtocolMappers: &[]gocloak.ProtocolMapperRepresentation{{
-				ID: gocloak.StringP("m1"), Name: gocloak.StringP("tenant_id"),
-				ProtocolMapper: gocloak.StringP("oidc-usermodel-attribute-mapper"),
-				Config:         &map[string]string{"user.attribute": "tenant_id", "claim.name": "tenant_id"},
+		gocloak.Client{ID: &webID, ClientID: new("tender-web"), PublicClient: new(true),
+			ProtocolMappers: []gocloak.ProtocolMapperRepresentation{{
+				ID: new("m1"), Name: new("tenant_id"),
+				ProtocolMapper: new("oidc-usermodel-attribute-mapper"),
+				Config:         map[string]string{"user.attribute": "tenant_id", "claim.name": "tenant_id"},
 			}}},
-		gocloak.Client{ID: &mobileID, ClientID: gocloak.StringP("tender-mobile"), PublicClient: gocloak.BoolP(true)},
+		gocloak.Client{ID: &mobileID, ClientID: new("tender-mobile"), PublicClient: new(true)},
 	)
 }
 

@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/Nerzal/gocloak/v13"
+	"github.com/Nerzal/gocloak/v15"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
@@ -87,8 +87,8 @@ func TestBuildUser(t *testing.T) {
 	require.Equal(t, "Owner", *u.LastName)
 	require.True(t, *u.Enabled)
 	require.True(t, *u.EmailVerified)
-	require.Equal(t, []string{tenantID.String()}, (*u.Attributes)["tenant_id"])
-	require.Equal(t, []string{"VERIFY_EMAIL"}, *u.RequiredActions)
+	require.Equal(t, []string{tenantID.String()}, u.Attributes["tenant_id"])
+	require.Equal(t, []string{"VERIFY_EMAIL"}, u.RequiredActions)
 	require.Nil(t, u.Credentials, "no password seed given — no credential should be set")
 }
 
@@ -105,8 +105,8 @@ func TestBuildUser_WithHashedPasswordSeed(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NotNil(t, u.Credentials)
-	require.Len(t, *u.Credentials, 1)
-	cred := (*u.Credentials)[0]
+	require.Len(t, u.Credentials, 1)
+	cred := u.Credentials[0]
 	require.Equal(t, "password", *cred.Type)
 	require.False(t, *cred.Temporary)
 	require.Nil(t, cred.Value, "Value must be nil — Keycloak must not re-hash the credential")

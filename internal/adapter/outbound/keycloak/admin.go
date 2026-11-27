@@ -14,7 +14,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/Nerzal/gocloak/v13"
+	"github.com/Nerzal/gocloak/v15"
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/adapter/outbound/httpx"
@@ -158,7 +158,7 @@ func readRealmTemplate() ([]byte, error) {
 	var raw []byte
 	var err error
 	if p := os.Getenv("REALM_TEMPLATE_PATH"); p != "" {
-		raw, err = os.ReadFile(filepath.Clean(p))
+		raw, err = os.ReadFile(filepath.Clean(p)) //nolint:gosec // G703: REALM_TEMPLATE_PATH is operator deploy config (Helm value), never request input
 	}
 	if len(raw) == 0 {
 		raw, err = embeddedTemplateFS.ReadFile("realm-template.json")
@@ -228,11 +228,11 @@ func (a *Admin) createRealm(ctx context.Context, tok, realmName string) (string,
 	if err != nil {
 		return "", fmt.Errorf("keycloak: load realm template: %w", err)
 	}
-	rep.Realm = gocloak.StringP(realmName)
-	rep.Enabled = gocloak.BoolP(true)
+	rep.Realm = new(realmName)
+	rep.Enabled = new(true)
 	if rep.Clients != nil && a.cfg.Web.configured() {
-		for i := range *rep.Clients {
-			if c := &(*rep.Clients)[i]; c.ClientID != nil && *c.ClientID == a.cfg.Web.ClientID {
+		for i := range rep.Clients {
+			if c := &rep.Clients[i]; c.ClientID != nil && *c.ClientID == a.cfg.Web.ClientID {
 				a.cfg.Web.apply(c)
 			}
 		}
@@ -277,7 +277,7 @@ func (a *Admin) createRealm(ctx context.Context, tok, realmName string) (string,
 func (a *Admin) initRealm(ctx context.Context, tok, realmName string) error {
 	// requires-mfa realm role must exist on every realm for §8.6 to have
 	// something to assign, and before the MFA flow's role condition names it.
-	if _, err := a.client.CreateRealmRole(ctx, tok, realmName, gocloak.Role{Name: gocloak.StringP(RequiresMFARoleName)}); err != nil && !isConflict(err) {
+	if _, err := a.client.CreateRealmRole(ctx, tok, realmName, gocloak.Role{Name: new(RequiresMFARoleName)}); err != nil && !isConflict(err) {
 		return wrapErr("create_realm_role", err)
 	}
 	// Keycloak's declarative User Profile (24+) rejects any user attribute
@@ -285,8 +285,10 @@ func (a *Admin) initRealm(ctx context.Context, tok, realmName string) error {
 	// empirically that the tenant_id attribute this service stamps on
 	// every user (RP-INV-2's entire mechanism for JWT-claim injection via
 	// a protocol mapper) is SILENTLY DROPPED on create without this.
-	// gocloak v13 has no wrapper for the user-profile endpoint, so this
+	// gocloak v13 had no wrapper for the user-profile endpoint, so this
 	// uses the resty escape hatch directly, same as partialImportUser.
+	// v14+ adds GetUserProfileConfig/UpdateUserProfileConfig; switching to
+	// them is a separate, behavior-neutral refactor.
 	if err := a.applyUserProfile(ctx, tok, realmName); err != nil {
 		return wrapErr("create_realm: user_profile", err)
 	}
@@ -336,7 +338,7 @@ func (a *Admin) DisableRealm(ctx context.Context, realmName string) (err error) 
 	if err != nil {
 		return wrapErr("disable_realm: token", err)
 	}
-	if err := a.client.UpdateRealm(ctx, tok, gocloak.RealmRepresentation{Realm: &realmName, Enabled: gocloak.BoolP(false)}); err != nil {
+	if err := a.client.UpdateRealm(ctx, tok, gocloak.RealmRepresentation{Realm: &realmName, Enabled: new(false)}); err != nil {
 		return wrapErr("disable_realm", err)
 	}
 	return nil
@@ -351,7 +353,7 @@ func (a *Admin) EnableRealm(ctx context.Context, realmName string) (err error) {
 	if err != nil {
 		return wrapErr("enable_realm: token", err)
 	}
-	if err := a.client.UpdateRealm(ctx, tok, gocloak.RealmRepresentation{Realm: &realmName, Enabled: gocloak.BoolP(true)}); err != nil {
+	if err := a.client.UpdateRealm(ctx, tok, gocloak.RealmRepresentation{Realm: &realmName, Enabled: new(true)}); err != nil {
 		return wrapErr("enable_realm", err)
 	}
 	return nil
@@ -380,7 +382,7 @@ func (a *Admin) ExportRealm(ctx context.Context, realmName string) (export []byt
 	var users []*gocloak.User
 	for first := 0; ; first += usersPageSize {
 		page, err := a.client.GetUsers(ctx, tok, realmName, gocloak.GetUsersParams{
-			First: gocloak.IntP(first), Max: gocloak.IntP(usersPageSize),
+			First: new(first), Max: new(usersPageSize),
 		})
 		if err != nil {
 			return nil, wrapErr("export_realm: get_users", err)
@@ -402,7 +404,7 @@ func (a *Admin) ExportRealm(ctx context.Context, realmName string) (export []byt
 		for _, c := range creds {
 			cr = append(cr, *c)
 		}
-		u.Credentials = &cr
+		u.Credentials = cr
 	}
 	idps, err := a.client.GetIdentityProviders(ctx, tok, realmName)
 	if err != nil {
@@ -456,7 +458,7 @@ func (a *Admin) DeleteRealmIfExists(ctx context.Context, realmName string) (err 
 // filters client-side for an exact match — the same defensive style
 // RegisterOIDCClients already uses to filter the builtin set).
 func (a *Admin) findClientByID(ctx context.Context, tok, realmName, clientID string) (*gocloak.Client, error) {
-	clients, err := a.client.GetClients(ctx, tok, realmName, gocloak.GetClientsParams{ClientID: gocloak.StringP(clientID)})
+	clients, err := a.client.GetClients(ctx, tok, realmName, gocloak.GetClientsParams{ClientID: new(clientID)})
 	if err != nil {
 		return nil, err
 	}
@@ -503,15 +505,15 @@ func (a *Admin) CreateServiceAccountClient(ctx context.Context, realmName, clien
 		internalID = *existing.ID
 	} else {
 		internalID, err = a.client.CreateClient(ctx, tok, realmName, gocloak.Client{
-			ClientID:                  gocloak.StringP(clientID),
-			Protocol:                  gocloak.StringP("openid-connect"),
-			PublicClient:              gocloak.BoolP(false),
-			StandardFlowEnabled:       gocloak.BoolP(false),
-			DirectAccessGrantsEnabled: gocloak.BoolP(false),
-			ServiceAccountsEnabled:    gocloak.BoolP(true),
-			Enabled:                   gocloak.BoolP(true),
-			ClientAuthenticatorType:   gocloak.StringP("client-jwt"),
-			Attributes: &map[string]string{
+			ClientID:                  new(clientID),
+			Protocol:                  new("openid-connect"),
+			PublicClient:              new(false),
+			StandardFlowEnabled:       new(false),
+			DirectAccessGrantsEnabled: new(false),
+			ServiceAccountsEnabled:    new(true),
+			Enabled:                   new(true),
+			ClientAuthenticatorType:   new("client-jwt"),
+			Attributes: map[string]string{
 				"use.jwks.url": "true",
 				"jwks.url":     jwksURL,
 			},
@@ -572,22 +574,22 @@ func (a *Admin) CreateServiceAccountClient(ctx context.Context, realmName, clien
 // doesn't own. Skips the write entirely when already correctly configured.
 func (a *Admin) ensureClientJWTAuth(ctx context.Context, tok, realmName, internalID, jwksURL string) error {
 	// gocloak's GetClient always returns a non-nil *Client when err is nil
-	// (verified against the vendored v13.9.0 source), so there is no
+	// (verified against the v13.9.0 and v15.1.0 sources), so there is no
 	// full == nil case to guard here.
 	full, err := a.client.GetClient(ctx, tok, realmName, internalID)
 	if err != nil {
 		return fmt.Errorf("get_client: %w", err)
 	}
 	if full.ClientAuthenticatorType != nil && *full.ClientAuthenticatorType == "client-jwt" &&
-		full.Attributes != nil && (*full.Attributes)["use.jwks.url"] == "true" && (*full.Attributes)["jwks.url"] == jwksURL {
+		full.Attributes != nil && full.Attributes["use.jwks.url"] == "true" && full.Attributes["jwks.url"] == jwksURL {
 		return nil
 	}
-	full.ClientAuthenticatorType = gocloak.StringP("client-jwt")
+	full.ClientAuthenticatorType = new("client-jwt")
 	if full.Attributes == nil {
-		full.Attributes = &map[string]string{}
+		full.Attributes = map[string]string{}
 	}
-	(*full.Attributes)["use.jwks.url"] = "true"
-	(*full.Attributes)["jwks.url"] = jwksURL
+	full.Attributes["use.jwks.url"] = "true"
+	full.Attributes["jwks.url"] = jwksURL
 	if err := a.client.UpdateClient(ctx, tok, realmName, *full); err != nil {
 		return fmt.Errorf("update_client: %w", err)
 	}

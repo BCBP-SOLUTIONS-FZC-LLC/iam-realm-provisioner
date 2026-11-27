@@ -6,6 +6,19 @@ This service has never been deployed to any environment — there is no released
 
 ## [Unreleased]
 
+### Changed (2026-11-27 — dependencies updated to latest)
+
+- **Go 1.26.11 → 1.27.4** (`go.mod`; Dockerfile builder `golang:1.27.4-bookworm`, digest-pinned; CI reads `go-version-file: go.mod`). Required by gocloak v15, which declares `go 1.27.0`.
+- **`Nerzal/gocloak` v13.9.0 → v15.1.0 (two majors).** The Keycloak adapter (RP-INV-1's only gocloak importer) and its tests were ported:
+  - Slice and map fields on the representation structs are plain values (`*[]string` → `[]string`, `*map[string]string` → `map[string]string`, …). v15 leaves out only a `nil` slice or map and sends an empty one as `[]`, so clearing a field still works as it did on v13. (v14 left empty ones out too, which would have silently kept old values; v15 fixed that.) The realm template round-trips through v15's `RealmRepresentation` with no key lost, empty lists included.
+  - `gocloak.StringP`/`BoolP`/`IntP` are gone; the builtin `new(expr)` replaces them. `RealmRepresentation.SslRequired` is now `SSLRequired`.
+  - **Two methods swap `userID` and `realm`, which the compiler cannot catch (all strings): `SendVerifyEmail` and `SetPassword` now take `(token, realm, userID, …)`.** The adapter's `sendVerifyEmail` (RP-1's verification email) and four integration-test `SetPassword` calls were corrected; without this, every trial signup's verification email would have gone to a wrong URL. A parameter-name diff of every gocloak method this repo calls, v14 vs v15, found no other reordering. The unit tests `TestCreateTrialUser_VerifyEmailCarriesLink`, `_RefusedLink_RetriesWithoutIt` and `_UsesConfiguredSharedRealm` caught it.
+  - v14+'s user-profile wrappers are not adopted yet (the raw-request path is kept).
+- **`platform-gincommon/v2` v2.6.0 → v2.7.0** (additive: the `commercial` domain label value); `docs/observability/metric-registry.md` regenerated.
+- **AWS SDK v2** (core v1.48.1, config v1.33.22, credentials v1.21.4, glue v1.177.1, s3 v1.116.1, sqs v1.53.1, sns v1.48.1), **`jackc/puddle/v2`** v2.2.4, **`golangci-lint`** v2.12.2 → v2.15.0, and every indirect dependency in the build list moved to its latest release (`go get -u -t ./...`, `go get -u tool`).
+- **golangci-lint v2.15:** `.golangci.yml` `exhaustive.check` `map` → `mapliteral` (renamed). New findings, all false positives: `exhaustive` on an intentionally empty, lazily-filled map (`inbox_repository.go`, now `make`), and gosec G602 (`asyncapi.go`, `keys[0]` after a `len(keys) == 0` guard) and G703 (`REALM_TEMPLATE_PATH` is operator deploy config) with reasoned `//nolint`.
+- Already current: `platform-events/v2` v2.3.0, `platform-pgcommon/v2` v2.0.2, `platform-audit` v0.1.2 (the vendored `platform-audit.rules.yml` is unchanged from v0.1.0; its header now names v0.1.2), `gin` v1.12.0, `pgx/v5` v5.13.0, `testcontainers-go` v0.45.0, OTel v1.47.0. `govulncheck`: no vulnerabilities.
+
 ### Changed (2026-11-26 — entitlements compatibility verified; `TenantSubscriptionUpdated` reserved note; LLD rev 1.56)
 
 - **Entitlements compatibility check (GAP-1..GAP-6, `ent-compatibility-check` branch):** Cross-team compatibility audit with `commercial-entitlements` surfaced three events (`TenantSuspended`, `TenantReactivated`, `TrialExpired`) arriving on `tenant-entitlements-q` but being silently acked without triggering a Recompute — fixed on the commercial-entitlements side. This service's `api/asyncapi.yaml` already carried the correct 5-event SNS filter for `tenant-entitlements-q`; **no code change was required here**. `make schema-validate` passes all 8 passes unchanged.

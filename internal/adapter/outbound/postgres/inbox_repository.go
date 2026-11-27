@@ -39,7 +39,7 @@ var (
 // consumer can enqueue events atomically with its projection; nil disables
 // it.
 func NewInboxRepository(pool *pgcommon.Pool, publisher port.EventPublisher) *InboxRepository {
-	return &InboxRepository{pool: pool, events: publisher, stores: map[domain.ProcessedEventsConsumer]*inbox.Store{}}
+	return &InboxRepository{pool: pool, events: publisher, stores: make(map[domain.ProcessedEventsConsumer]*inbox.Store)}
 }
 
 // IsProcessed implements port.Inbox.

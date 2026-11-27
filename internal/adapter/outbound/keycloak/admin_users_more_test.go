@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Nerzal/gocloak/v13"
+	"github.com/Nerzal/gocloak/v15"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -262,7 +262,7 @@ func TestMigrateUser_Success_WithTotpAndWebauthn(t *testing.T) {
 	// user sets a new password and re-enrolls both factors.
 	u := imported.Users[0]
 	require.Nil(t, u.Credentials)
-	require.ElementsMatch(t, []string{"UPDATE_PASSWORD", "CONFIGURE_TOTP", "webauthn-register"}, *u.RequiredActions)
+	require.ElementsMatch(t, []string{"UPDATE_PASSWORD", "CONFIGURE_TOTP", "webauthn-register"}, u.RequiredActions)
 }
 
 func TestMigrateUser_Success_NoCredentials(t *testing.T) {
