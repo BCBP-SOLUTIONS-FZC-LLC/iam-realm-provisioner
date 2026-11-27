@@ -30,7 +30,9 @@
 # check below is a second, real safety net for the case where
 # DEPLOY_GATE_ENABLED is set but the secret was forgotten. Requires, once
 # enabled: a KUBECONFIG_B64 secret for a target cluster, K8S_NAMESPACE /
-# PROMETHEUS_URL vars (optional — default 'default' namespace / skip the
+# PROMETHEUS_URL vars (optional — default 'iam' namespace, which callers'
+# routing and NetworkPolicies assume (Billing: iam-realm-provisioner.iam.svc,
+# networkPolicy.iamNamespace; LLD §13) / skip the
 # Prometheus check if unset), and a pre-provisioned Kubernetes Secret named
 # iam-realm-provisioner-secrets in the target namespace (this chart's
 # secret.yaml template hard-fails `helm upgrade` via existingSecret
@@ -339,7 +341,7 @@ jobs:
             --install \
             --wait \
             --timeout=5m \
-            --namespace="${{ vars.K8S_NAMESPACE || 'default' }}" \
+            --namespace="${{ vars.K8S_NAMESPACE || 'iam' }}" \
             --set image.tag="${{ needs.docker.outputs.version }}" \
             --set existingSecret=iam-realm-provisioner-secrets \
             --atomic
@@ -351,7 +353,7 @@ jobs:
         run: |
           EXPECTED_DIGEST="${{ needs.docker.outputs.digest }}"
           ACTUAL=$(kubectl get deployment iam-realm-provisioner \
-            --namespace="${{ vars.K8S_NAMESPACE || 'default' }}" \
+            --namespace="${{ vars.K8S_NAMESPACE || 'iam' }}" \
             -o jsonpath='{.spec.template.spec.containers[0].image}')
           echo "Expected digest: ${EXPECTED_DIGEST}"
           echo "Deployed image:  ${ACTUAL}"
@@ -369,7 +371,7 @@ jobs:
       - name: Wait for rollout
         run: |
           kubectl rollout status deployment/iam-realm-provisioner \
-            --namespace="${{ vars.K8S_NAMESPACE || 'default' }}" \
+            --namespace="${{ vars.K8S_NAMESPACE || 'iam' }}" \
             --timeout=5m
 
       # status_class="5xx" is emitted by platform-gincommon's Gin
@@ -401,7 +403,7 @@ jobs:
             # kubectl rollout undo bypasses the Helm state machine and leaves
             # subsequent helm upgrade calls working from the wrong baseline.
             helm rollback iam-realm-provisioner \
-              --namespace="${{ vars.K8S_NAMESPACE || 'default' }}" \
+              --namespace="${{ vars.K8S_NAMESPACE || 'iam' }}" \
               --wait
             exit 1
           fi

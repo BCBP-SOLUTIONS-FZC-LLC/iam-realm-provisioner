@@ -19,7 +19,7 @@ Dynamic and unbounded, so accessed via the OpenBao KV API at runtime (not ESO). 
 
 ### 10.3 Network Isolation
 
-All routes under `/api/v1/internal/*` except `/healthz`/`/readyz`/`/asyncapi`/`/asyncapi.yaml` — mesh-only, mTLS, `RequireSystemRole` defense-in-depth (NetworkPolicy + mesh mTLS is primary). `/metrics` is served on its own dedicated port (`METRICS_PORT=9090`), never sharing a listener with the provisioning API, and is monitoring-namespace-only.
+All routes under `/api/v1/internal/*` except `/healthz`/`/readyz`/`/asyncapi`/`/asyncapi.yaml` — mesh-only, mTLS, `RequireSystemRole` defense-in-depth — RP-3/RP-11: `RequireSystemOrCommercial`; RP-4: `RequireCommercialSystem` (NetworkPolicy + mesh mTLS is primary). `/metrics` is served on its own dedicated port (`METRICS_PORT=9090`), never sharing a listener with the provisioning API, and is monitoring-namespace-only.
 
 ### 10.4 Input Validation
 
@@ -29,11 +29,12 @@ All routes under `/api/v1/internal/*` except `/healthz`/`/readyz`/`/asyncapi`/`/
 
 | Action | Required roles |
 |---|---|
-| RP-1..RP-10, RP-12, RP-15, RP-16 (provisioning/lifecycle/IdP/MFA/user ops) | Internal system principal only (mesh peer, NetworkPolicy) |
+| RP-1, RP-2, RP-5..RP-10, RP-12, RP-15, RP-16 (provisioning/lifecycle/IdP/MFA/user ops) | Internal system principal only (mesh peer, NetworkPolicy) |
+| RP-4 (revert-conversion) | `commercial-system` (Billing) only — `iam-system` → `403 insufficient_role` (`RequireCommercialSystem`); Istio `-rp4-billing-only` DENY for every other principal (LLD rev 1.57, RP-D31) |
 | RP-11 (read realm status) | Internal system principal, incl. O&M/operator tooling |
 | RP-13 (whole-estate IdP portability audit) | `platform_operator` only |
 | RP-14 (emergency suspend) | `platform_operator` only |
-| RP-3, RP-4, RP-11 (CD-19) | Also `commercial-system` (Billing). It reaches no other route, at all three layers: Istio, NetworkPolicy and `RequireSystemOrCommercial`. CI asserts this on the staging/prod renders (`check-cd19-access-matrix.py`, §13.2) and in `TestCD19_CommercialSystem_RouteMatrix` |
+| RP-3, RP-11 (CD-19) | Also `commercial-system` (Billing). With RP-4 (commercial-system only) these are the only routes Billing reaches, at all three layers: Istio, NetworkPolicy and `RequireSystemOrCommercial` / `RequireCommercialSystem`. CI asserts this on the staging/prod renders (`check-cd19-access-matrix.py`, §13.2) and in `TestCD19_CommercialSystem_RouteMatrix` / `TestCD19_IAMSystem_RouteMatrix` |
 
 RP makes **no** end-user authorization decision — that is AuthZ Enrichment's job. Callers are trusted mesh peers (internal-route guard + mTLS); the `x-tenant-id` header scopes the request and RLS enforces isolation. RP-13/RP-14 additionally require an operator role in `x-tenant-roles`/the platform-admin claim, re-checked at the handler (defense-in-depth, network isolation is primary).
 
@@ -167,7 +168,7 @@ Grafana "IAM — Realm Provisioner": provision throughput/success by kind, conve
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_STARTTLS` / `SMTP_SSL` / `SMTP_FROM` / `SMTP_FROM_DISPLAY_NAME` / `SMTP_REPLY_TO` / `SMTP_USER` / `SMTP_PASSWORD` | unset / `587` / `true` / `false` / — | Every tenant realm's `smtpServer` (SES in AWS, set at deploy time). Unset `SMTP_HOST` = unmanaged + startup WARN; a partial setting fails startup; `SMTP_PASSWORD` via `envFromSecretOptional` |
 | `KEYCLOAK_LOGIN_THEME` / `KEYCLOAK_EMAIL_THEME` | empty | Tenant realms' login/email theme names (empty = Keycloak default) |
 | `IDEMPOTENCY_IN_PROGRESS_LEASE` | `15m` | An `in_progress` ledger row older than this is reclaimed by the next retry (crashed/SIGKILLed execution). Must exceed `CONVERT_TIMEOUT` |
-| `CONVERT_TIMEOUT` | `10m` | RP-3 conversion runs detached from the 30s request deadline (caller gets `409 operation_in_progress` and retries with the same key); this bounds it |
+| `CONVERT_TIMEOUT` | `10m` | RP-3 conversion and RP-4 revert run detached from the 30s request deadline (caller gets `409 operation_in_progress` and retries with the same key); this bounds them (RP-4 since LLD v1.57, RP-D30) |
 | `CONVERT_EMAIL_REALM_SWITCH_WAIT` | `5m` | RP-3/RP-4 welcome emails wait for O&M's PUB-1 to name the realm the users moved to, at most this long, then go anyway (RP-D27) |
 | `PG_LOCK_TIMEOUT` | `2s` | pgcommon per-transaction `lock_timeout`; a fire maps to `503 request_timeout` |
 | `PROVISIONING_OPERATIONS_TTL_DAYS` / `RLS_VIOLATION_LOG_TTL_DAYS` | `30` / `90` | `ledger-prune` CronJob retention windows |
@@ -194,7 +195,7 @@ Grafana "IAM — Realm Provisioner": provision throughput/success by kind, conve
 
 **Topology.** EKS namespace `iam` (`ap-south-1`); RDS `provisioner` (Multi-AZ, PgBouncer tx pooling); ElastiCache Valkey (`rp:` keyspace); SNS topic `iam-tenant-events` + 3 consumer SQS queues each with a DLQ; Glue registry `iam-tenant-events`; S3 bucket for realm exports; one Envoy upstream, mesh-internal only.
 
-**Three workloads from one image:** the `server` Deployment (API + 3 SQS consumers + outbox runner + platform-audit outbox Runner, `/iam-realm-provisioner-server`, `RUN_MIGRATIONS=false`), the migrate hook Job (`/migrate`, Helm `pre-install,pre-upgrade`), and the `reconciler`, run as 9 K8s CronJobs (`/iam-realm-provisioner-reconciler --job=<jobName>`). The migrate hook runs after the Secret (weight -9) and a hook-scoped NetworkPolicy allowing DNS + Postgres egress (weight -5); it uses the namespace `default` ServiceAccount with no token mounted, because the chart's own ServiceAccount does not exist yet during a first install's pre-install hooks. `terminationGracePeriodSeconds: 75` covers the server's shutdown sequence (parallel 30s drain of HTTP, consumers and in-flight RP-3 conversions, then the outbox, then a 10s pool close).
+**Three workloads from one image:** the `server` Deployment (API + 3 SQS consumers + outbox runner + platform-audit outbox Runner, `/iam-realm-provisioner-server`, `RUN_MIGRATIONS=false`), the migrate hook Job (`/migrate`, Helm `pre-install,pre-upgrade`), and the `reconciler`, run as 9 K8s CronJobs (`/iam-realm-provisioner-reconciler --job=<jobName>`). The migrate hook runs after the Secret (weight -9) and a hook-scoped NetworkPolicy allowing DNS + Postgres egress (weight -5); it uses the namespace `default` ServiceAccount with no token mounted, because the chart's own ServiceAccount does not exist yet during a first install's pre-install hooks. `terminationGracePeriodSeconds: 75` covers the server's shutdown sequence (parallel 30s drain of HTTP, consumers and in-flight RP-3 conversions and RP-4 reverts, then the outbox, then a 10s pool close).
 
 **Scaling.** `replicaCount: 2` (manual, low-volume). HPA conservative (min 2 / max 4, CPU+memory). The real bottleneck during mass migration is the Keycloak Admin API itself (not this service's CPU) — governed by the client-side rate limiter, not horizontal scaling.
 
@@ -230,12 +231,13 @@ Every job is idempotent per tenant (safe to re-run) and batched (`RECONCILER_BAT
 - **`validate-quality.yml`** — `golangci-lint`, an inline no-transaction-local-`SET`-GUC check (RLS-6 — matching the sibling IAM services' convention of inlining this gate directly in the workflow rather than a standalone script), the Enterprise Platform Observability Standard's naming/suffix/label/registry-compliance check (`.github/scripts/check-metric-naming.sh`, §11.1), `gofmt`/`go mod tidy`/`go vet`/`govulncheck`, and a Dockerfile digest-pin check. It carries no schema step itself — the AsyncAPI-vs-Glue drift gate (pinned `platform-schemagov` validation of `api/asyncapi.yaml` against the `iam-tenant-events` Glue registry, failing the PR on drift) lives in `schema-registry.yml`'s `pr-check` job instead; see 13.2.1 below for the full schema-governance pipeline that same tool also drives.
 - **`validate-helm.yml`** — `.github/scripts/helm-check.sh`: `helm lint`, `helm template` for base / +dev / +staging / +prod, kubeconform, then the **CD-19 access matrix** (`.github/scripts/check-cd19-access-matrix.py`, PyYAML) on the staging and prod renders. It fails if any of the following stops holding:
   - **Istio, Billing:** the principal `<trustDomain>/ns/billing/sa/commercial-billing` gets exactly POST `*/convert`, POST `*/revert-conversion` and GET `*/realm` (RP-3/RP-4/RP-11).
+  - **Istio, DENY:** exactly one DENY policy, `notPrincipals: [<trustDomain>/ns/billing/sa/commercial-billing]` on POST `*/revert-conversion` (RP-4 is Billing's alone, RP-D31).
   - **Istio, Signup BFF:** `…/ns/bff/sa/bff-signup` gets exactly POST on the two exact provision paths (RP-1/RP-2).
   - **Istio, namespaces:** the namespace rule is exactly `[iam, observability]` (never `gateway`, `billing`, `commercial` or `bff`), and the policy has no other rule.
   - **NetworkPolicy:** `billing` is admitted only with the pod label `commercial-billing`, and `bff` only with `bff-signup`. Nothing admits `commercial` or every namespace, and there is no namespace-only rule for `bff` or `billing`.
-  - **`router.go`:** the `RequireSystemOrCommercial` group registers exactly RP-3/RP-4/RP-11, and the Istio rules, evaluated with Istio's path semantics against every registered route, reach exactly those routes (and RP-1/RP-2 for the BFF).
+  - **`router.go`:** the commercial-system groups (`RequireSystemOrCommercial`, `RequireCommercialSystem`) register exactly RP-3/RP-4/RP-11, the Billing-only group exactly RP-4, and the DENY rule's path reaches only RP-4; the Istio rules, evaluated with Istio's path semantics against every registered route, reach exactly those routes (and RP-1/RP-2 for the BFF).
 
-  The middleware is covered by `TestCD19_CommercialSystem_RouteMatrix`, which calls every `/api/v1/internal` route as `commercial-system`. Run it locally with `make helm-check`. Before this change `validate-helm.yml` was never called from `ci.yml`, so the chart check did not run in CI.
+  The middleware is covered by `TestCD19_CommercialSystem_RouteMatrix` and `TestCD19_IAMSystem_RouteMatrix`, which call every `/api/v1/internal` route as `commercial-system` and as `iam-system`. Run it locally with `make helm-check`. Before this change `validate-helm.yml` was never called from `ci.yml`, so the chart check did not run in CI.
 - **`ci.yml`** — orchestrates the above (`validate-helm` gates `push`), plus `build-image` (multi-stage Dockerfile + provenance scripts), a Trivy scan, a smoke check (`/healthz` returns 200, `/asyncapi.yaml` serves a real spec), `pr-summary`, and pushes to GHCR on the default branch.
 - **`release.yml`** — semver tag → release binary + image.
 - **`changelog-check.yml`** — enforces a `CHANGELOG.md` `[Unreleased]` entry per PR.
@@ -304,7 +306,7 @@ day a real production Prometheus is configured and this URL is set.
 
 ### 13.3 Rollout & Migration Safety
 
-`golang-migrate`-style pre-deploy migration via `pgcommon/pkg/migrate`, using the `realm_provisioner_migrator` role. Graceful shutdown, in order: drain HTTP and metrics servers, in-flight SQS messages and detached RP-3 conversions in parallel (30s; at-least-once delivery + `processed_events` makes redelivery safe, and an unfinished conversion's key is reclaimed after `IDEMPOTENCY_IN_PROGRESS_LEASE`), then let the outbox runner finish its current batch (`OUTBOX_DRAIN_TIMEOUT`), then close both pools on a fresh 10s budget. AWS access via IRSA (no static keys); OpenBao access via Kubernetes auth using the *same* ServiceAccount token — no AWS credentials are involved in secret access. Role/grant statements in the migration are wrapped in `DO $$ ... EXCEPTION WHEN insufficient_privilege ... END$$` blocks so the migration runs safely in dev (migrator user typically lacks `CREATEROLE`) and in production (Terraform owns `CREATE ROLE`) alike.
+`golang-migrate`-style pre-deploy migration via `pgcommon/pkg/migrate`, using the `realm_provisioner_migrator` role. Graceful shutdown, in order: drain HTTP and metrics servers, in-flight SQS messages and detached RP-3 conversions and RP-4 reverts in parallel (30s; at-least-once delivery + `processed_events` makes redelivery safe, and an unfinished conversion's key is reclaimed after `IDEMPOTENCY_IN_PROGRESS_LEASE`), then let the outbox runner finish its current batch (`OUTBOX_DRAIN_TIMEOUT`), then close both pools on a fresh 10s budget. AWS access via IRSA (no static keys); OpenBao access via Kubernetes auth using the *same* ServiceAccount token — no AWS credentials are involved in secret access. Role/grant statements in the migration are wrapped in `DO $$ ... EXCEPTION WHEN insufficient_privilege ... END$$` blocks so the migration runs safely in dev (migrator user typically lacks `CREATEROLE`) and in production (Terraform owns `CREATE ROLE`) alike.
 
 ## 14. Testing Strategy
 

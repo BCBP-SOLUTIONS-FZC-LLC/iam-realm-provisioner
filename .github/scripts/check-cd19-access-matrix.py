@@ -9,6 +9,8 @@ rendered environment (helm-check.sh runs it for base+staging and base+prod):
     * Billing  <trustDomain>/ns/billing/sa/commercial-billing
         exactly POST */convert, POST */revert-conversion, GET */realm
         (RP-3, RP-4, RP-11)
+    * one DENY policy: POST */revert-conversion from every principal but
+        Billing's (notPrincipals) — RP-4 is Billing's alone (LLD §5.4.1)
     * Signup BFF  <trustDomain>/ns/bff/sa/bff-signup
         exactly POST on the two exact provision paths (RP-1, RP-2)
     * namespace rules: exactly [iam, observability] — never gateway,
@@ -20,14 +22,17 @@ rendered environment (helm-check.sh runs it for base+staging and base+prod):
     * nothing admits the commercial namespace (nor every namespace)
     * no namespace-only rule for bff or billing
   App layer (router.go)
-    * the commercial-system group (RequireSystemOrCommercial) registers
-      exactly RP-3/RP-4/RP-11
+    * the commercial-system groups (RequireSystemOrCommercial,
+      RequireCommercialSystem) register exactly RP-3/RP-4/RP-11, and the
+      Billing-only group (RequireCommercialSystem) exactly RP-4
+    * the DENY rule's path, evaluated against router.go, reaches only RP-4
     * the Istio Billing / BFF rules, evaluated with Istio's path semantics
       against every route router.go registers, match exactly those routes
       (a new route ending in /realm would be caught here)
   The middleware itself is covered by Go tests:
-    TestCD19_CommercialSystem_RouteMatrix (cd19_route_matrix_test.go — every
-    internal route called as commercial-system), TestRequireSystemOrCommercial_*
+    TestCD19_CommercialSystem_RouteMatrix and TestCD19_IAMSystem_RouteMatrix
+    (cd19_route_matrix_test.go — every internal route called as
+    commercial-system, and as iam-system), TestRequireSystemOrCommercial_*
     (middleware_test.go).
 
 Usage:
@@ -73,7 +78,12 @@ BFF_ROUTES = {
     ("POST", "/api/v1/internal/tenants/provision-trial"),   # RP-1
     ("POST", "/api/v1/internal/tenants/provision-direct"),  # RP-2
 }
-COMMERCIAL_GROUP_MIDDLEWARE = "RequireSystemOrCommercial"
+BILLING_ONLY_ROUTES = {
+    ("POST", "/api/v1/internal/tenants/:id/revert-conversion"),  # RP-4
+}
+DENY_OPS = {("POST", "*/revert-conversion")}
+COMMERCIAL_GROUP_MIDDLEWARES = ("RequireSystemOrCommercial", "RequireCommercialSystem")
+BILLING_ONLY_GROUP_MIDDLEWARE = "RequireCommercialSystem"
 
 
 def merge(base, overlay):
@@ -126,10 +136,36 @@ def ops_of(rule, errors, who):
     return ops
 
 
-def check_authorization_policy(docs, trust_domain, errors):
-    pols = [d for d in docs if d.get("kind") == "AuthorizationPolicy"]
+def check_deny_policy(docs, trust_domain, errors):
+    """Exactly one DENY policy: POST */revert-conversion from every principal
+    but Billing's. Returns its (method, path) pairs, or None."""
+    pols = [d for d in docs if d.get("kind") == "AuthorizationPolicy"
+            and (d.get("spec") or {}).get("action") == "DENY"]
     if len(pols) != 1:
-        errors.append(f"AuthorizationPolicy: expected exactly 1 (Istio must be on), found {len(pols)}")
+        errors.append(f"AuthorizationPolicy: expected exactly 1 DENY policy (RP-4 Billing-only), found {len(pols)}")
+        return None
+    rules = (pols[0].get("spec") or {}).get("rules") or []
+    if len(rules) != 1:
+        errors.append(f"AuthorizationPolicy DENY: expected exactly 1 rule, found {len(rules)}")
+        return None
+    rule, who = rules[0], "AuthorizationPolicy DENY rule[0]"
+    if rule.get("when"):
+        errors.append(f"{who}: unexpected `when` condition")
+    sources = [f.get("source") or {} for f in rule.get("from") or []]
+    billing_principal = f"{trust_domain}/ns/{BILLING_NS}/sa/{BILLING_SA}"
+    if sources != [{"notPrincipals": [billing_principal]}]:
+        errors.append(f"{who}: source must be exactly notPrincipals [{billing_principal}], got {sources}")
+    ops = ops_of(rule, errors, who)
+    if ops != DENY_OPS:
+        errors.append(f"{who}: denies {sorted(ops)}, expected exactly {sorted(DENY_OPS)}")
+    return ops
+
+
+def check_authorization_policy(docs, trust_domain, errors):
+    pols = [d for d in docs if d.get("kind") == "AuthorizationPolicy"
+            and (d.get("spec") or {}).get("action", "ALLOW") != "DENY"]
+    if len(pols) != 1:
+        errors.append(f"AuthorizationPolicy: expected exactly 1 ALLOW policy (Istio must be on), found {len(pols)}")
         return None
     spec = pols[0].get("spec") or {}
     if spec.get("action", "ALLOW") != "ALLOW":
@@ -246,7 +282,7 @@ def parse_router(path, errors):
     groups = {"r": ("", "")}
     for var, prefix, rest in GROUP_RE.findall(src):
         groups[var] = (prefix, rest)
-    routes, commercial = set(), set()
+    routes, commercial, billing_only = set(), set(), set()
     for var, method, sub in ROUTE_RE.findall(src):
         if var not in groups:
             errors.append(f"router.go: route {method} {sub} on unknown group {var!r}")
@@ -254,23 +290,31 @@ def parse_router(path, errors):
         prefix, mw = groups[var]
         full = prefix + sub
         routes.add((method, full))
-        if COMMERCIAL_GROUP_MIDDLEWARE in mw:
+        if any(m + "()" in mw for m in COMMERCIAL_GROUP_MIDDLEWARES):
             commercial.add((method, full))
+        if BILLING_ONLY_GROUP_MIDDLEWARE + "()" in mw:
+            billing_only.add((method, full))
     if not routes:
         errors.append("router.go: no routes parsed — the parser is out of date")
-    return routes, commercial
+    return routes, commercial, billing_only
 
 
-def check_app_layer(router_path, rendered_ops, errors):
+def check_app_layer(router_path, rendered_ops, deny_ops, errors):
     """rendered_ops: the (method, path) pairs each Istio principal rule
-    actually grants in this render (None when no policy rendered)."""
-    routes, commercial = parse_router(router_path, errors)
+    actually grants in this render (None when no policy rendered);
+    deny_ops: the DENY policy's pairs (None when it did not render)."""
+    routes, commercial, billing_only = parse_router(router_path, errors)
     if commercial != BILLING_ROUTES:
-        errors.append(f"router.go: commercial-system group registers {sorted(commercial)}, expected exactly {sorted(BILLING_ROUTES)}")
-    if rendered_ops is None:
-        return
-    for label, ops, want in (("Billing", rendered_ops["billing"], BILLING_ROUTES),
-                             ("Signup BFF", rendered_ops["bff"], BFF_ROUTES)):
+        errors.append(f"router.go: commercial-system groups register {sorted(commercial)}, expected exactly {sorted(BILLING_ROUTES)}")
+    if billing_only != BILLING_ONLY_ROUTES:
+        errors.append(f"router.go: Billing-only group registers {sorted(billing_only)}, expected exactly {sorted(BILLING_ONLY_ROUTES)}")
+    checks = []
+    if rendered_ops is not None:
+        checks += [("Billing", rendered_ops["billing"], BILLING_ROUTES),
+                   ("Signup BFF", rendered_ops["bff"], BFF_ROUTES)]
+    if deny_ops is not None:
+        checks.append(("DENY (RP-4 Billing-only)", deny_ops, BILLING_ONLY_ROUTES))
+    for label, ops, want in checks:
         matched = set()
         for method, route in routes:
             concrete = re.sub(r"/[:*][^/]+", "/00000000-0000-0000-0000-000000000000", route)
@@ -296,15 +340,16 @@ def main():
     docs = [d for d in yaml.safe_load_all(sys.stdin) if isinstance(d, dict)]
     errors = []
     ops = check_authorization_policy(docs, trust_domain, errors)
+    deny_ops = check_deny_policy(docs, trust_domain, errors)
     check_network_policies(docs, service_port, errors)
-    check_app_layer(args.router, ops, errors)
+    check_app_layer(args.router, ops, deny_ops, errors)
 
     if errors:
         for e in errors:
             print(f"::error title=CD-19 access matrix [{args.label}]::{e}")
         print(f"  ✘  CD-19 access matrix [{args.label}]: {len(errors)} violation(s)")
         return 1
-    print(f"  ✔  CD-19 access matrix [{args.label}]: Billing RP-3/RP-4/RP-11, "
+    print(f"  ✔  CD-19 access matrix [{args.label}]: Billing RP-3/RP-4/RP-11 (RP-4 Billing-only), "
           f"BFF RP-1/RP-2, namespaces {sorted(ALLOWED_CALLER_NAMESPACES)}, NetworkPolicy, router.go")
     return 0
 

@@ -127,7 +127,7 @@ func TestRevertConversion_WelcomeEmailWaitsForPUB1Switch(t *testing.T) {
 		sent <- realmName
 		return nil
 	}
-	_, err := svc.RevertConversion(context.Background(), "rev-pub1-switch", tenantID, "", 7, 14)
+	_, err := svc.RevertConversion(context.Background(), "rev-pub1-switch", tenantID, 7, 14)
 	require.NoError(t, err)
 	select {
 	case realm := <-sent:

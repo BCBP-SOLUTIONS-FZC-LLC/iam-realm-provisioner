@@ -272,19 +272,24 @@ func registerInternalRoutes(r *gin.Engine, cfg RouterConfig) {
 	// Operator-only, whole-estate scan — not tenant-scoped (§5.1).
 	internal.POST("/audit/idp-region-portability", RequireOperatorRole(), h.PortabilityAudit) // RP-13
 
-	// ── Commercial-caller routes (RequireSystemOrCommercial, CD-19) ──────
+	// ── Commercial-caller routes (CD-19) ─────────────────────────────────
 	// RP-3, RP-4, RP-11 are the explicit allow-list for commercial-system.
 	// Billing (commercial-billing ServiceAccount, billing namespace) calls:
 	//   RP-3 to drive the conversion saga
 	//   RP-4 to revert on fraud/chargeback (CD-10)
-	//   RP-11 to read idp_count as the interim SSO-downgrade guard (CD-20)
-	// iam-system callers are also accepted (unchanged behavior for O&M etc.).
+	//   RP-11 for the operator saga view (Billing B-O7)
+	// iam-system callers are also accepted on RP-3 and RP-11, but not on
+	// RP-4: Billing must start every revert, or its subscription stays
+	// active on a tenant back on trial (LLD §5.4.1).
 	// Every other /internal/* route still requires iam-system (see group above).
 	// NetworkPolicy + mesh AuthorizationPolicy enforce at the network layer;
 	// this middleware is defense-in-depth (§10.3).
 	commercialInternal := r.Group("/api/v1/internal", append(protected, RequireSystemOrCommercial())...)
 
-	commercialInternal.POST("/tenants/:id/convert", tm, idem, h.Convert)                    // RP-3
-	commercialInternal.POST("/tenants/:id/revert-conversion", tm, idem, h.RevertConversion) // RP-4
-	commercialInternal.GET("/tenants/:id/realm", tm, h.GetRealm)                            // RP-11
+	commercialInternal.POST("/tenants/:id/convert", tm, idem, h.Convert) // RP-3
+	commercialInternal.GET("/tenants/:id/realm", tm, h.GetRealm)         // RP-11
+
+	billingOnlyInternal := r.Group("/api/v1/internal", append(protected, RequireCommercialSystem())...)
+
+	billingOnlyInternal.POST("/tenants/:id/revert-conversion", tm, idem, h.RevertConversion) // RP-4
 }

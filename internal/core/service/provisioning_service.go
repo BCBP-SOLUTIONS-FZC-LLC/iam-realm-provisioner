@@ -60,7 +60,8 @@ type ProvisioningService struct {
 	sharedRealm  string
 	shardIDs     []string
 
-	// convertTimeout bounds one detached RP-3 conversion (Convert).
+	// convertTimeout bounds one detached RP-3 conversion (Convert) or RP-4
+	// revert (RevertConversion).
 	convertTimeout time.Duration
 	// inflight tracks detached work (conversions, post-commit emails) so
 	// shutdown can wait for it (Drain) before the pools close. Started only
@@ -97,7 +98,7 @@ type ProvisioningService struct {
 // 7-day expiry O&M stores on the pending invitation (HLD §8.2.2 step 4).
 const InvitationLifespan = 7 * 24 * time.Hour
 
-// DefaultConvertTimeout bounds a detached RP-3 conversion. The LLD budget is
+// DefaultConvertTimeout bounds a detached RP-3 conversion or RP-4 revert. The LLD budget is
 // p95 ≤ 8s + ~0.3s per migrated user (§11.1), so 10 minutes covers ~2,000
 // trial users. It must stay below the idempotency ledger's in_progress
 // lease (postgres.DefaultInProgressLease, 15m), or a still-running
@@ -129,8 +130,8 @@ func NewProvisioningService(
 	}
 }
 
-// WithConvertTimeout overrides the detached RP-3 conversion budget
-// (CONVERT_TIMEOUT) and returns s. Non-positive values are ignored.
+// WithConvertTimeout overrides the detached RP-3 conversion / RP-4 revert
+// budget (CONVERT_TIMEOUT) and returns s. Non-positive values are ignored.
 func (s *ProvisioningService) WithConvertTimeout(d time.Duration) *ProvisioningService {
 	if d > 0 {
 		s.convertTimeout = d
@@ -153,7 +154,7 @@ func (s *ProvisioningService) WithShardLoads(l port.ShardLoads) *ProvisioningSer
 	return s
 }
 
-// Drain waits for detached conversions to finish, or for ctx to be done.
+// Drain waits for detached conversions and reverts to finish, or for ctx to be done.
 // Called at shutdown before the pools close; a conversion cut off by the
 // shutdown budget leaves its key in_progress until the ledger lease expires,
 // after which a retry resumes it (every step is a Keycloak-effect-first
@@ -287,8 +288,9 @@ const migratedUserEmailTimeout = 2 * time.Minute
 // Best-effort and after the commit: a failure is logged (the user can still
 // use "Forgot password"), never fails the operation.
 func (s *ProvisioningService) emailMigratedUsers(ctx context.Context, op, realm string, tenantID uuid.UUID, slug string) {
-	// Detached from the caller's deadline (RP-4 runs on the 30s request
-	// context): the commit has landed, so the emails are owed regardless.
+	// Detached from the caller's deadline (RP-3/RP-4's detached budget is
+	// canceled as soon as they return): the commit has landed, so the emails
+	// are owed regardless.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), migratedUserEmailTimeout)
 	defer cancel()
 	users, err := s.keycloak.ListUsersByTenant(ctx, realm, tenantID)
@@ -308,8 +310,9 @@ func (s *ProvisioningService) emailMigratedUsers(ctx context.Context, op, realm 
 
 // emailMigratedUsersAsync runs emailMigratedUsers in the background, after
 // the operation's result is recorded, so neither the response nor the
-// idempotency ledger waits on SMTP (an RP-4 revert of a large tenant
-// would otherwise outlive its 30s request deadline after committing).
+// idempotency ledger waits on SMTP (an RP-3/RP-4 run of a large tenant
+// would otherwise hold its key in_progress, and its caller's retries at
+// 409, long after committing).
 // Tracked by inflight, so Drain waits for it at shutdown.
 //
 // awaitRealm first waits for PUB-1 to name realm (awaitWorkspaceRealm).
@@ -1380,12 +1383,31 @@ type RevertConversionResult struct {
 	Strategy string    `json:"strategy"`
 }
 
+type revertOutcome struct {
+	out *RevertConversionResult
+	err error
+}
+
 // RevertConversion implements RP-4 (§8.4): the within-7-days undo of
 // Convert — recreates the tenant in the shared trial realm (extended trial
 // expiry), migrates users back, and tears down the dedicated realm. Beyond
 // the window, returns 409 revert_window_expired (late reversion is an
 // operator runbook, §24).
-func (s *ProvisioningService) RevertConversion(ctx context.Context, idempotencyKey string, tenantID uuid.UUID, _ string, revertWindowDays, newTrialDurationDays int) (*RevertConversionResult, error) {
+//
+// The caller's reason (Billing's operator free text) is deliberately not
+// recorded — not in the ledger, the event or a log line — so no operator
+// prose, possibly carrying personal data, lands in this service (LLD
+// §5.4.1); Billing keeps it in its own audit entry.
+//
+// Like Convert, the move back is O(users) Keycloak calls, so once the key is
+// claimed the body runs detached from the request, bounded by
+// convertTimeout: a request that ends first gets 409 operation_in_progress
+// and the revert keeps going; a retry with the same key replays the stored
+// result once it has finished. Billing's B-O8 answers its operator 503
+// ("retry with the same key") on this 409 or on its own client timeout,
+// and the operator's repeat replays the result. Canceling half-way would leave
+// the tenant's users split across the dedicated and shared realms.
+func (s *ProvisioningService) RevertConversion(ctx context.Context, idempotencyKey string, tenantID uuid.UUID, revertWindowDays, newTrialDurationDays int) (*RevertConversionResult, error) {
 	existing, found, err := s.idempotency.Begin(ctx, idempotencyKey, tenantID, domain.OpRevertConversion)
 	if err != nil {
 		return nil, err
@@ -1394,6 +1416,39 @@ func (s *ProvisioningService) RevertConversion(ctx context.Context, idempotencyK
 		return replayOrConflict[RevertConversionResult](existing, "revert_conversion")
 	}
 
+	if !s.track() {
+		s.failIdempotency(ctx, idempotencyKey)
+		return nil, domain.NewError(domain.ErrOperationInProgress, "server is shutting down; retry with the same Idempotency-Key").
+			WithDetails(map[string]any{"tenant_id": tenantID})
+	}
+	runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.convertTimeout)
+	done := make(chan revertOutcome, 1)
+	go func() {
+		defer s.inflight.Done()
+		defer cancel()
+		defer func() {
+			if r := recover(); r != nil {
+				s.log.ErrorContext(runCtx, "revert_conversion: panic in detached revert", "tenant_id", tenantID, "panic", fmt.Sprint(r))
+				s.failIdempotency(runCtx, idempotencyKey)
+				done <- revertOutcome{err: fmt.Errorf("revert_conversion: panic: %v", r)}
+			}
+		}()
+		out, err := s.revertConversionClaimed(runCtx, idempotencyKey, tenantID, revertWindowDays, newTrialDurationDays)
+		done <- revertOutcome{out: out, err: err}
+	}()
+
+	select {
+	case r := <-done:
+		return r.out, r.err
+	case <-ctx.Done():
+		return nil, domain.NewError(domain.ErrOperationInProgress, "revert is still running; retry with the same Idempotency-Key").
+			WithDetails(map[string]any{"tenant_id": tenantID})
+	}
+}
+
+// revertConversionClaimed is the RP-4 body, run after RevertConversion has
+// claimed idempotencyKey.
+func (s *ProvisioningService) revertConversionClaimed(ctx context.Context, idempotencyKey string, tenantID uuid.UUID, revertWindowDays, newTrialDurationDays int) (*RevertConversionResult, error) {
 	current, err := s.realms.FindByTenantID(ctx, tenantID)
 	if err != nil {
 		s.failIdempotency(ctx, idempotencyKey)
@@ -1466,7 +1521,18 @@ func (s *ProvisioningService) RevertConversion(ctx context.Context, idempotencyK
 	}
 
 	result := &RevertConversionResult{TenantID: tenantID, Realm: s.sharedRealm, Strategy: string(domain.RealmStrategyShared)}
+	body := marshalIdempotencyResult(ctx, s.log, "revert_conversion", result)
 	newTrialEndsAt := time.Now().UTC().AddDate(0, 0, newTrialDurationDays)
+	// The ledger's `succeeded` row commits in the same transaction as the
+	// tenant_realms update and the TrialReactivated outbox row (Complete
+	// joins the transaction in ctx), so a landed revert is never left
+	// without its stored 200 (LLD rev 1.57, RP-D32). Before, Complete ran
+	// after the commit and a failure there was only logged; the key then
+	// stayed in_progress, the lease reclaim re-ran the body against a
+	// tenant that was already shared, and the caller got 400 instead of
+	// the 200 it was owed. A Complete failure now rolls the whole revert's
+	// local commit back; the retry resumes it (dedicated realm already gone,
+	// below) and commits again.
 	err = s.tx.RunInTx(ctx, func(ctx context.Context) error {
 		current.Strategy = domain.RealmStrategyShared
 		current.RealmName = s.sharedRealm
@@ -1479,23 +1545,20 @@ func (s *ProvisioningService) RevertConversion(ctx context.Context, idempotencyK
 		if err := s.realms.Update(ctx, current); err != nil {
 			return err
 		}
-		pub, ok := port.EventPublisherFromContext(ctx)
-		if !ok {
-			return nil
+		if pub, ok := port.EventPublisherFromContext(ctx); ok {
+			if err := pub.Enqueue(ctx, &domain.Event{
+				Type: domain.EventTrialReactivated, TenantID: tenantID,
+				Actor: callerActor(ctx),
+				Data:  domain.TrialReactivatedPayload{TenantID: tenantID, NewTrialEndsAt: newTrialEndsAt.Format(time.RFC3339), Reason: domain.TrialReactivatedReasonConversionRevert},
+			}); err != nil {
+				return err
+			}
 		}
-		return pub.Enqueue(ctx, &domain.Event{
-			Type: domain.EventTrialReactivated, TenantID: tenantID,
-			Actor: callerActor(ctx),
-			Data:  domain.TrialReactivatedPayload{TenantID: tenantID, NewTrialEndsAt: newTrialEndsAt.Format(time.RFC3339), Reason: domain.TrialReactivatedReasonConversionRevert},
-		})
+		return s.idempotency.Complete(ctx, idempotencyKey, body)
 	})
 	if err != nil {
 		s.failIdempotency(ctx, idempotencyKey)
 		return nil, err
-	}
-	body := marshalIdempotencyResult(ctx, s.log, "revert_conversion", result)
-	if err := s.idempotency.Complete(ctx, idempotencyKey, body); err != nil {
-		s.log.WarnContext(ctx, "revert_conversion: idempotency complete failed", "tenant_id", tenantID, "error", err.Error())
 	}
 	// Waits for PUB-1 to name the shared realm again: O&M moves it back when
 	// it projects TrialReactivated (LLD §16 RP-14, resolved).

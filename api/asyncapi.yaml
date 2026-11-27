@@ -716,13 +716,15 @@ components:
       type: object
       additionalProperties: true
       description: |
-        Billing owns this schema (HLD §9.5); no Billing producer schema is
-        available to diff against, so this consumer-side contract requires
-        only what BillingConsumer actually reads — tenant_id. source is
-        expected to be "billing" (RP-D13) but is deliberately NOT enforced:
-        a mismatch would reject every reactivation to the DLQ and leave the
-        tenant's realm disabled. Tighten only after confirming Billing's
-        published schema.
+        Billing owns this schema (HLD §9.5). Its producer schema is Billing's
+        api/asyncapi.yaml and internal/adapters/eventbus/schemas/
+        tenant_reactivated.json (source const "billing"); Billing's contract
+        test checks it against this consumer-side copy, byte-identical to
+        Billing's vendored one (Billing compatibility check, 2026-11-27,
+        LLD rev 1.57). This contract requires only what BillingConsumer
+        reads — tenant_id. source is expected to be "billing" (RP-D13) but is
+        deliberately NOT enforced here: a mismatch would reject every
+        reactivation to the DLQ and leave the tenant's realm disabled.
       required: [tenant_id]
       properties:
         tenant_id: { type: string, format: uuid }

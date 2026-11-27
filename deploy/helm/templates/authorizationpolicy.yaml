@@ -30,6 +30,8 @@
 #      (mirrors the NetworkPolicy same-namespace and metrics rules)
 #   2. billing namespace / commercial-billing SA → RP-3/RP-4/RP-11 only
 #   3. bff namespace / bff-signup SA → RP-1/RP-2 only (exact paths)
+# plus a second, DENY policy (below): POST */revert-conversion (RP-4) from any
+# principal but Billing's — rule 1 would otherwise admit iam-system to it.
 #
 # Path matching: Istio supports only exact, prefix ("abc*"), suffix ("*abc")
 # and presence ("*") matches — a "*" in the MIDDLE of a path is literal.
@@ -63,7 +65,7 @@ spec:
     {{- if .Values.commercialCallers.enabled }}
     # ── Billing → RP-3/RP-4/RP-11 (CD-19 path-restricted) ────────────────
     # Billing calls RP-3 (convert), RP-4 (revert-conversion), and RP-11
-    # (realm / idp_count SSO-downgrade guard).  All other /internal/* routes
+    # (realm, the B-O7 operator saga view).  All other /internal/* routes
     # remain gated by RequireSystemRole (iam-system only); commercial-system
     # callers hitting those routes receive 403 insufficient_role from the
     # middleware defense-in-depth layer.
@@ -97,4 +99,35 @@ spec:
               - "/api/v1/internal/tenants/provision-trial"
               - "/api/v1/internal/tenants/provision-direct"
     {{- end }}
+---
+# RP-4 is Billing's alone (LLD §5.4.1): Billing learns of a reversal only
+# from its own B-O8 call, so a revert any other caller started would leave
+# its subscription active on a tenant back on trial. The ALLOW policy above
+# admits the whole iam namespace on every path, so this DENY — evaluated
+# before any ALLOW — refuses */revert-conversion to every principal but
+# Billing's (and to a plaintext request, which carries none). The app layer
+# answers iam-system 403 insufficient_role too (RequireCommercialSystem).
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: {{ include "iam-realm-provisioner.fullname" . }}-rp4-billing-only
+  labels:
+    {{- include "iam-realm-provisioner.labels" . | nindent 4 }}
+  annotations:
+    cd19: "RP-4 revert-conversion: Billing (commercial-billing) only"
+spec:
+  selector:
+    matchLabels:
+      {{- include "iam-realm-provisioner.selectorLabels" . | nindent 6 }}
+  action: DENY
+  rules:
+    - from:
+        - source:
+            notPrincipals:
+              - "{{ .Values.commercialCallers.istio.trustDomain }}/ns/{{ .Values.commercialCallers.billingNamespace }}/sa/{{ .Values.commercialCallers.billingServiceAccount }}"
+      to:
+        - operation:
+            methods: ["POST"]
+            paths:
+              - "*/revert-conversion"
 {{- end }}

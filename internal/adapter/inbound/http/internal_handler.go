@@ -220,7 +220,8 @@ func (h *InternalHandler) ProvisionDirect(c *gin.Context) {
 // ── RP-3 ─────────────────────────────────────────────────────────────────
 
 type convertRequest struct {
-	Plan                  string `json:"plan" binding:"required,max=32"`
+	// The plan the tenant converts to; any other value is 400 invalid_request.
+	Plan                  string `json:"plan" binding:"required,max=32" enums:"starter,pro,enterprise"`
 	BillingSubscriptionID string `json:"billing_subscription_id" binding:"max=128"`
 	PaymentMethodID       string `json:"payment_method_id" binding:"max=128"` // ignored — Billing/PCI domain, §5.2.1
 }
@@ -235,12 +236,12 @@ type convertRequest struct {
 // @Param        id       path      string          true  "Tenant UUID"  format(uuid)
 // @Param        request  body      convertRequest  true  "Conversion payload"
 // @Success      200      {object}  service.ConvertResult
-// @Failure      400      {object}  ProblemResponse  "invalid_request OR missing_idempotency_key"
-// @Failure      403      {object}  ProblemResponse  "insufficient_role (caller not in CD-19 allow-list)"
-// @Failure      404      {object}  ProblemResponse  "tenant_realm_not_found"
-// @Failure      409      {object}  ProblemResponse  "operation_in_progress OR realm_already_dedicated OR realm_name_unavailable OR tenant_offboarded OR optimistic_lock_conflict OR credential_replay_expired"
-// @Failure      502      {object}  ProblemResponse  "conversion_failed"
-// @Failure      503      {object}  ProblemResponse                "db_unavailable OR keycloak_unavailable OR token_service_unavailable"
+// @Failure      400      {object}  ProblemResponse  "INVALID_REQUEST OR MISSING_IDEMPOTENCY_KEY"
+// @Failure      403      {object}  ProblemResponse  "INSUFFICIENT_ROLE (caller not in CD-19 allow-list)"
+// @Failure      404      {object}  ProblemResponse  "TENANT_REALM_NOT_FOUND"
+// @Failure      409      {object}  ProblemResponse  "OPERATION_IN_PROGRESS OR REALM_ALREADY_DEDICATED OR REALM_NAME_UNAVAILABLE OR TENANT_OFFBOARDED OR OPTIMISTIC_LOCK_CONFLICT"
+// @Failure      502      {object}  ProblemResponse  "CONVERSION_FAILED (incl. a failed Token Service mint) OR KEYCLOAK_UNAVAILABLE"
+// @Failure      503      {object}  ProblemResponse  "DB_UNAVAILABLE OR REQUEST_TIMEOUT"
 // @Failure      500      {object}  ProblemResponse
 // @Security     SystemRole
 // @Security     TenantID
@@ -261,6 +262,10 @@ func (h *InternalHandler) Convert(c *gin.Context) {
 		gincommon.AbortWithProblem(c, err)
 		return
 	}
+	if !validPlan(req.Plan) {
+		gincommon.AbortWithProblem(c, problem.NewError(realmInvalidRequest, "plan must be one of: starter, pro, enterprise"))
+		return
+	}
 	result, err := h.Provisioning.Convert(c.Request.Context(), idempotencyKey(c), tenantID, service.ConvertRequest{
 		Plan: req.Plan, BillingSubscriptionID: req.BillingSubscriptionID,
 	})
@@ -273,6 +278,9 @@ func (h *InternalHandler) Convert(c *gin.Context) {
 
 // ── RP-4 ─────────────────────────────────────────────────────────────────
 
+// revertConversionRequest is RP-4's optional body. Reason is accepted for
+// the caller's convenience but discarded unread: Billing sends operator free
+// text, which this service neither stores nor logs (LLD §5.4.1).
 type revertConversionRequest struct {
 	Reason string `json:"reason"`
 }
@@ -280,19 +288,21 @@ type revertConversionRequest struct {
 // RevertConversion handles RP-4 (POST /tenants/:id/revert-conversion).
 //
 // @Summary      RP-4 — Revert trial-to-dedicated conversion
-// @Description  Rolls back a conversion within the 7-day revert window. Migrates users back to the shared trial realm and deletes the dedicated realm. Named callers: Billing (commercial-system principal, CD-19 allow-list — on fraud/chargeback dispute; which Stripe signal triggers the call is a Billing-side decision, CD-10). 7-day window is enforced for ALL callers including commercial-system (409 revert_window_expired). Audit actor: the caller's principal is logged. Body is optional; reason is informational only.
+// @Description  Rolls back a conversion within the 7-day revert window. Migrates users back to the shared trial realm and deletes the dedicated realm. Sole caller: Billing (commercial-system principal, CD-19 — on fraud/chargeback dispute; which Stripe signal triggers the call is a Billing-side decision, CD-10); iam-system gets 403 insufficient_role, since a revert Billing did not start would leave its subscription active (LLD §5.4.1). The 7-day window is enforced (409 revert_window_expired). Runs detached from the request like RP-3: if the request ends first the caller gets 409 operation_in_progress and a retry with the same Idempotency-Key replays the result. Audit actor: the caller's principal is logged. Body is optional; reason is accepted but discarded (never stored or logged).
 // @Tags         Provisioning
 // @Accept       json
 // @Produce      json
 // @Param        id       path      string                  false  "Tenant UUID"  format(uuid)
-// @Param        request  body      revertConversionRequest false  "Optional revert reason"
+// @Param        request  body      revertConversionRequest false  "Optional revert reason (discarded)"
 // @Success      200      {object}  service.RevertConversionResult
-// @Failure      400      {object}  ProblemResponse  "invalid_request OR missing_idempotency_key"
-// @Failure      404      {object}  ProblemResponse  "tenant_realm_not_found"
-// @Failure      409      {object}  ProblemResponse  "operation_in_progress OR revert_window_expired"
+// @Failure      400      {object}  ProblemResponse  "INVALID_REQUEST OR MISSING_IDEMPOTENCY_KEY"
+// @Failure      403      {object}  ProblemResponse  "INSUFFICIENT_ROLE (caller is not commercial-system)"
+// @Failure      404      {object}  ProblemResponse  "TENANT_REALM_NOT_FOUND"
+// @Failure      409      {object}  ProblemResponse  "OPERATION_IN_PROGRESS OR REVERT_WINDOW_EXPIRED OR OPTIMISTIC_LOCK_CONFLICT"
+// @Failure      502      {object}  ProblemResponse  "CONVERSION_FAILED OR KEYCLOAK_UNAVAILABLE"
 // @Failure      500      {object}  ProblemResponse
-// @Failure      503      {object}  ProblemResponse                "db_unavailable OR keycloak_unavailable OR token_service_unavailable"
-// @Security     SystemRole
+// @Failure      503      {object}  ProblemResponse  "DB_UNAVAILABLE OR REQUEST_TIMEOUT"
+// @Security     CommercialRole
 // @Security     TenantID
 // @Security     IdempotencyKey
 // @Router       /tenants/{id}/revert-conversion [post]
@@ -308,7 +318,7 @@ func (h *InternalHandler) RevertConversion(c *gin.Context) {
 	}
 	var req revertConversionRequest
 	_ = c.ShouldBindJSON(&req) //nolint:errcheck // body is optional (reason only) — a missing/empty body just leaves req zero-valued
-	result, err := h.Provisioning.RevertConversion(c.Request.Context(), idempotencyKey(c), tenantID, truncateReason(req.Reason, 500), 7, 14)
+	result, err := h.Provisioning.RevertConversion(c.Request.Context(), idempotencyKey(c), tenantID, 7, 14)
 	if err != nil {
 		gincommon.AbortWithProblem(c, domainErrToProblem(err))
 		return

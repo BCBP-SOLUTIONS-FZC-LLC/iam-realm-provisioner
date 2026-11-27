@@ -272,7 +272,9 @@ body-size cap (1 MB)
       ProtectedMiddlewares (RequireAuth · ContextMiddleware)
         GUCBridgeMiddleware       — binds pgcommon.WithGUCSet(ctx), RLS-6
           RequireJSONContentType  — 415 on non-JSON body
-            RequireSystemRole     — 403 unless rc.IsSystem() (defense-in-depth)
+            RequireSystemRole     — 403 unless rc.IsSystem() (defense-in-depth;
+                                    RP-3/RP-11: RequireSystemOrCommercial;
+                                    RP-4: RequireCommercialSystem — commercial-system only)
               RequireIdempotencyKey / RequireOperatorRole  — per-route
                 Handler ← executes here
 ```
@@ -717,7 +719,7 @@ metric_status: proposed. Every series: {domain=iam, service=iam-realm-provisione
 
 **Structured log fields:** `tenant_id`, `operation`, `idempotency_key`, `keycloak_realm`, `actor` — never the admin token, any password seed, or an IdP secret. Slow queries > 200 ms log at WARN with `tenant_id` redacted; RLS violations log at ERROR (1% sampled).
 
-**Graceful shutdown.** On `SIGTERM`, `cmd/server/main.go` first drains in parallel (bounded by `httpDrainTimeout`, 30s): the HTTP and metrics servers, the three SQS consumers' in-flight messages, and any detached RP-3 conversions (`ProvisioningService.Drain`). It then stops the outbox runner (its current batch, `OUTBOX_DRAIN_TIMEOUT`) in parallel with the platform-audit Runner (`auditStopTimeout`, 10s), cancels background goroutines, and closes both pools on a fresh 10s budget before flushing logs and traces via `gincommon.Shutdown`. `terminationGracePeriodSeconds = 75` covers that sum. At-least-once delivery plus `processed_events` makes a mid-drain redelivery safe; a conversion still running at the deadline leaves its key `in_progress`, and a retry reclaims it after `IDEMPOTENCY_IN_PROGRESS_LEASE`.
+**Graceful shutdown.** On `SIGTERM`, `cmd/server/main.go` first drains in parallel (bounded by `httpDrainTimeout`, 30s): the HTTP and metrics servers, the three SQS consumers' in-flight messages, and any detached RP-3 conversions and RP-4 reverts (`ProvisioningService.Drain`). It then stops the outbox runner (its current batch, `OUTBOX_DRAIN_TIMEOUT`) in parallel with the platform-audit Runner (`auditStopTimeout`, 10s), cancels background goroutines, and closes both pools on a fresh 10s budget before flushing logs and traces via `gincommon.Shutdown`. `terminationGracePeriodSeconds = 75` covers that sum. At-least-once delivery plus `processed_events` makes a mid-drain redelivery safe; a conversion still running at the deadline leaves its key `in_progress`, and a retry reclaims it after `IDEMPOTENCY_IN_PROGRESS_LEASE`.
 
 ---
 

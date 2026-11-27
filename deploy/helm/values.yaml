@@ -281,8 +281,9 @@ env:
   # the next retry (a crashed or SIGKILLed execution). Must exceed
   # CONVERT_TIMEOUT.
   IDEMPOTENCY_IN_PROGRESS_LEASE: "15m"
-  # RP-3 conversion runs detached from the 30s request deadline (callers get
-  # 409 operation_in_progress and retry with the same key); this bounds it.
+  # RP-3 conversion and RP-4 revert run detached from the 30s request deadline
+  # (callers get 409 operation_in_progress and retry with the same key); this
+  # bounds them.
   CONVERT_TIMEOUT: "10m"
   # RP-3/RP-4 welcome emails wait for O&M's PUB-1 to resolve the workspace slug
   # to the realm the users moved to, at most this long, then go anyway (LLD RP-D27).
@@ -360,7 +361,7 @@ secretValues:
 
 # Shutdown budget (cmd/server/main.go): in parallel HTTP drain (30s), SQS
 # consumer drain (SQS_DRAIN_TIMEOUT, 15s) and in-flight RP-3 conversions
-# (30s); then outbox drain (OUTBOX_DRAIN_TIMEOUT, 30s); then pool drain
+# and RP-4 reverts (30s); then outbox drain (OUTBOX_DRAIN_TIMEOUT, 30s); then pool drain
 # (10s) = 70s + 5s buffer — matching iam-org-membership. At 30s the kubelet
 # SIGKILLed the pod mid-drain.
 terminationGracePeriodSeconds: 75
@@ -439,7 +440,10 @@ readinessProbe:
 # When enabled AND istio.enabled, it additionally renders:
 #   - An Istio AuthorizationPolicy restricting Billing to exactly the three
 #     Commercial-allowed paths (RP-3/RP-4/RP-11) while admitting all existing
-#     callers (namespaces listed in istio.existingCallerNamespaces) on every path.
+#     callers (namespaces listed in istio.existingCallerNamespaces) on every path
+#     except POST */revert-conversion, which a second (DENY) policy,
+#     <fullname>-rp4-billing-only, refuses to every principal but Billing's
+#     (RP-4 is Billing's alone, LLD rev 1.57, RP-D31).
 #   authorizationpolicy.yaml is NOT rendered when istio.enabled is false so that
 #   clusters without Istio CRDs do not fail on an unknown resource kind.
 # The "commercial" namespace (Entitlements, Usage & Metering) does NOT call RP
