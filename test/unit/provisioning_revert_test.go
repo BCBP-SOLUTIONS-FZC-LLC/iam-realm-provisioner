@@ -3,6 +3,7 @@ package unit_test
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,7 +56,7 @@ func TestRevertConversion_Success(t *testing.T) {
 		return nil
 	}
 
-	result, err := svc.RevertConversion(context.Background(), "rev-1", tenantID, "", 7, 14)
+	result, err := svc.RevertConversion(context.Background(), "rev-1", tenantID, 7, 14)
 	require.NoError(t, err)
 	assert.Equal(t, "trial", result.Realm)
 	assert.Equal(t, "shared", result.Strategy)
@@ -95,7 +96,7 @@ func TestRevertConversion_Success_ReMintsSharedRealmServiceAccount(t *testing.T)
 		return uuid.New(), true, nil
 	}
 
-	_, err := svc.RevertConversion(context.Background(), "rev-remint", tenantID, "", 7, 14)
+	_, err := svc.RevertConversion(context.Background(), "rev-remint", tenantID, 7, 14)
 	require.NoError(t, err)
 	assert.Equal(t, "trial", gotRealm)
 	assert.Equal(t, "platform-automation-"+tenantID.String(), gotClientID)
@@ -121,7 +122,7 @@ func TestRevertConversion_MintPlatformAutomationFails_NoLocalCommit(t *testing.T
 		return uuid.Nil, false, domain.NewError(domain.ErrKeycloakUnavailable, "boom")
 	}
 
-	_, err := svc.RevertConversion(context.Background(), "rev-mint-fail", tenantID, "", 7, 14)
+	_, err := svc.RevertConversion(context.Background(), "rev-mint-fail", tenantID, 7, 14)
 	require.Error(t, err)
 	de, ok := err.(*domain.Error)
 	require.True(t, ok)
@@ -139,7 +140,7 @@ func TestRevertConversion_NotDedicated_Returns400(t *testing.T) {
 	tenantID := uuid.New()
 	seedSharedRealm(realms, tenantID)
 
-	_, err := svc.RevertConversion(context.Background(), "rev-2", tenantID, "", 7, 14)
+	_, err := svc.RevertConversion(context.Background(), "rev-2", tenantID, 7, 14)
 	require.Error(t, err)
 	de, ok := err.(*domain.Error)
 	require.True(t, ok)
@@ -154,7 +155,7 @@ func TestRevertConversion_WindowExpired_ReturnsConvertedAtDetail(t *testing.T) {
 	convertedAt := time.Now().UTC().AddDate(0, 0, -10)
 	seedDedicatedRealm(realms, tenantID, &convertedAt)
 
-	_, err := svc.RevertConversion(context.Background(), "rev-3", tenantID, "", 7, 14)
+	_, err := svc.RevertConversion(context.Background(), "rev-3", tenantID, 7, 14)
 	require.Error(t, err)
 	de, ok := err.(*domain.Error)
 	require.True(t, ok)
@@ -172,7 +173,7 @@ func TestRevertConversion_NilConvertedAt_TreatedAsExpired(t *testing.T) {
 	tenantID := uuid.New()
 	seedDedicatedRealm(realms, tenantID, nil)
 
-	_, err := svc.RevertConversion(context.Background(), "rev-4", tenantID, "", 7, 14)
+	_, err := svc.RevertConversion(context.Background(), "rev-4", tenantID, 7, 14)
 	require.Error(t, err)
 	de, ok := err.(*domain.Error)
 	require.True(t, ok)
@@ -189,7 +190,7 @@ func TestRevertConversion_ListUsersFails_Returns502(t *testing.T) {
 		return nil, domain.NewError(domain.ErrKeycloakUnavailable, "boom")
 	}
 
-	_, err := svc.RevertConversion(context.Background(), "rev-5", tenantID, "", 7, 14)
+	_, err := svc.RevertConversion(context.Background(), "rev-5", tenantID, 7, 14)
 	require.Error(t, err)
 	de, ok := err.(*domain.Error)
 	require.True(t, ok)
@@ -208,7 +209,7 @@ func TestRevertConversion_MigrateUserFails_Returns502(t *testing.T) {
 		return false, domain.NewError(domain.ErrKeycloakUnavailable, "boom")
 	}
 
-	_, err := svc.RevertConversion(context.Background(), "rev-6", tenantID, "", 7, 14)
+	_, err := svc.RevertConversion(context.Background(), "rev-6", tenantID, 7, 14)
 	require.Error(t, err)
 	de, ok := err.(*domain.Error)
 	require.True(t, ok)
@@ -231,7 +232,7 @@ func TestRevertConversion_DeleteRealmFails_PropagatesRawError(t *testing.T) {
 	deleteErr := domain.NewError(domain.ErrKeycloakUnavailable, "delete failed")
 	kc.DeleteRealmIfExistsFn = func(ctx context.Context, realmName string) error { return deleteErr }
 
-	_, err := svc.RevertConversion(context.Background(), "rev-7", tenantID, "", 7, 14)
+	_, err := svc.RevertConversion(context.Background(), "rev-7", tenantID, 7, 14)
 	require.Error(t, err)
 	assert.Same(t, deleteErr, err)
 	assert.Equal(t, domain.OpStatusFailed, idem.rows["rev-7"].Status)
@@ -262,7 +263,7 @@ func TestRevertConversion_DedicatedRealmAlreadyGone_ResumesToLocalCommit(t *test
 		return nil
 	}
 
-	result, err := svc.RevertConversion(context.Background(), "rev-resume", tenantID, "", 7, 14)
+	result, err := svc.RevertConversion(context.Background(), "rev-resume", tenantID, 7, 14)
 	require.NoError(t, err)
 	assert.Equal(t, "shared", result.Strategy)
 
@@ -286,9 +287,9 @@ func TestRevertConversion_IdempotentReplay(t *testing.T) {
 	}
 	kc.DeleteRealmIfExistsFn = func(ctx context.Context, realmName string) error { return nil }
 
-	first, err := svc.RevertConversion(context.Background(), "rev-8", tenantID, "", 7, 14)
+	first, err := svc.RevertConversion(context.Background(), "rev-8", tenantID, 7, 14)
 	require.NoError(t, err)
-	second, err := svc.RevertConversion(context.Background(), "rev-8", tenantID, "", 7, 14)
+	second, err := svc.RevertConversion(context.Background(), "rev-8", tenantID, 7, 14)
 	require.NoError(t, err)
 	require.NoError(t, svc.Drain(context.Background()))
 	assert.Equal(t, 2, calls, "the first run lists the users to move back and, after commit, the users to email; the replay neither")
@@ -299,7 +300,7 @@ func TestRevertConversion_TenantNotFound(t *testing.T) {
 	svc, _, _, idem, _ := newProvisioningTestService(t)
 	tenantID := uuid.New()
 
-	_, err := svc.RevertConversion(context.Background(), "rev-9", tenantID, "", 7, 14)
+	_, err := svc.RevertConversion(context.Background(), "rev-9", tenantID, 7, 14)
 	require.Error(t, err)
 	assert.Equal(t, domain.OpStatusFailed, idem.rows["rev-9"].Status)
 }
@@ -314,7 +315,7 @@ func TestRevertConversion_BeginError_Propagates(t *testing.T) {
 		return nil, nil
 	}
 
-	_, err := svc.RevertConversion(context.Background(), "rev-10", uuid.New(), "", 7, 14)
+	_, err := svc.RevertConversion(context.Background(), "rev-10", uuid.New(), 7, 14)
 	require.Error(t, err)
 }
 
@@ -330,7 +331,7 @@ func TestRevertConversion_UpdateFails_MarksIdempotencyFailed(t *testing.T) {
 	kc.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) { return nil, nil }
 	kc.DeleteRealmIfExistsFn = func(ctx context.Context, realmName string) error { return nil }
 
-	_, err := svc.RevertConversion(context.Background(), "rev-11", tenantID, "", 7, 14)
+	_, err := svc.RevertConversion(context.Background(), "rev-11", tenantID, 7, 14)
 	require.Error(t, err)
 	assert.Empty(t, pub.events)
 	assert.Equal(t, domain.OpStatusFailed, idem.rows["rev-11"].Status)
@@ -351,7 +352,7 @@ func TestRevertConversion_NoEventPublisherInContext_StillCommitsLocally(t *testi
 	kc.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) { return nil, nil }
 	kc.DeleteRealmIfExistsFn = func(ctx context.Context, realmName string) error { return nil }
 
-	result, err := svc.RevertConversion(context.Background(), "rev-12", tenantID, "", 7, 14)
+	result, err := svc.RevertConversion(context.Background(), "rev-12", tenantID, 7, 14)
 	require.NoError(t, err)
 	assert.Equal(t, "shared", result.Strategy)
 
@@ -360,21 +361,146 @@ func TestRevertConversion_NoEventPublisherInContext_StillCommitsLocally(t *testi
 	assert.Equal(t, domain.RealmStrategyShared, row.Strategy)
 }
 
-// idempotency.Complete's own persistence failure is best-effort — logged,
-// not propagated; the caller still sees a successful result.
-func TestRevertConversion_IdempotencyCompleteFailure_LoggedNotPropagated(t *testing.T) {
-	svc, kc, realms, idem, _ := newProvisioningTestService(t)
-	logger := &mockLogger{}
-	svc.WithLogger(logger)
+// RP-D32: RP-4 records its `succeeded` ledger row inside the revert's own
+// transaction, so a ledger failure fails the revert's local commit (the
+// real transaction rolls back — test/postgres pins that) instead of being
+// logged while the tenant is reverted. The key is left failed, and the
+// caller's same-key retry resumes the revert: the dedicated realm is
+// already gone, so it goes straight to the local commit, which now records
+// the 200 that every later retry replays.
+func TestRevertConversion_LedgerWriteFails_FailsTheRevertAndRetryResumes(t *testing.T) {
+	svc, kc, realms, idem, pub := newProvisioningTestService(t)
 	idem.CompleteErr = errors.New("ledger unavailable")
 	tenantID := uuid.New()
 	convertedAt := time.Now().UTC().Add(-time.Hour)
 	seedDedicatedRealm(realms, tenantID, &convertedAt)
-	kc.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) { return nil, nil }
-	kc.DeleteRealmIfExistsFn = func(ctx context.Context, realmName string) error { return nil }
+	realmGone := false
+	kc.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) {
+		if realmGone && realmName == "tenant-abcd1234" {
+			return nil, domain.NewError(domain.ErrTenantRealmNotFound, "realm not found")
+		}
+		return nil, nil
+	}
+	kc.DeleteRealmIfExistsFn = func(ctx context.Context, realmName string) error {
+		realmGone = true
+		return nil
+	}
 
-	result, err := svc.RevertConversion(context.Background(), "rev-13", tenantID, "", 7, 14)
+	_, err := svc.RevertConversion(context.Background(), "rev-13", tenantID, 7, 14)
+	require.Error(t, err, "a revert whose ledger row cannot be written is not reported as done")
+	assert.Equal(t, domain.OpStatusFailed, idem.rows["rev-13"].Status, "the key is reclaimable by the retry")
+
+	// The mock transaction does not roll back; reset the row as Postgres
+	// would have left it (still dedicated), with the realm already deleted.
+	seedDedicatedRealm(realms, tenantID, &convertedAt)
+	pub.events = nil
+	idem.CompleteErr = nil
+
+	result, err := svc.RevertConversion(context.Background(), "rev-13", tenantID, 7, 14)
+	require.NoError(t, err, "the retry resumes the revert and commits it")
+	assert.Equal(t, string(domain.RealmStrategyShared), result.Strategy)
+	assert.Equal(t, domain.OpStatusSucceeded, idem.rows["rev-13"].Status)
+	require.Len(t, pub.events, 1, "TrialReactivated is emitted by the commit that lands, once")
+
+	replay, err := svc.RevertConversion(context.Background(), "rev-13", tenantID, 7, 14)
+	require.NoError(t, err, "every later retry replays the stored 200")
+	assert.Equal(t, result, replay)
+	require.NoError(t, svc.Drain(context.Background()))
+}
+
+// R-1 (Billing compatibility check): RP-4 is O(users) Keycloak calls, so it
+// runs detached from the request like RP-3. Users × per-user delay here
+// outlast the request: the first call answers 409 operation_in_progress,
+// the revert completes in the background (realm shared, every user moved,
+// TrialReactivated{conversion_revert} emitted once), and a retry with the
+// same key replays the stored 200 without running anything twice.
+func TestRevertConversion_RequestDoneFirst_ReturnsInProgress_RevertCompletes(t *testing.T) {
+	svc, kc, realms, idem, pub := newProvisioningTestService(t)
+	tenantID := uuid.New()
+	convertedAt := time.Now().UTC().Add(-time.Hour)
+	seedDedicatedRealm(realms, tenantID, &convertedAt)
+
+	users := []uuid.UUID{uuid.New(), uuid.New(), uuid.New()}
+	listed := 0
+	kc.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) {
+		listed++
+		return users, nil
+	}
+	var migrated atomic.Int32
+	kc.MigrateUserFn = func(ctx context.Context, src, dst string, uid uuid.UUID) (bool, error) {
+		time.Sleep(20 * time.Millisecond) // users × delay > the request deadline below
+		assert.NoError(t, ctx.Err(), "the migration must not run on the request's expired context")
+		migrated.Add(1)
+		return false, nil
+	}
+	deleted := 0
+	kc.DeleteRealmIfExistsFn = func(ctx context.Context, realmName string) error {
+		deleted++
+		return nil
+	}
+
+	reqCtx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	defer cancel()
+	_, err := svc.RevertConversion(reqCtx, "rev-slow", tenantID, 7, 14)
+	var de *domain.Error
+	require.ErrorAs(t, err, &de)
+	assert.Equal(t, domain.ErrOperationInProgress, de.Code)
+
+	require.NoError(t, svc.Drain(context.Background()))
+	assert.Equal(t, domain.OpStatusSucceeded, idem.rows["rev-slow"].Status, "the detached revert finished and recorded its outcome")
+	row, err := realms.FindByTenantID(context.Background(), tenantID)
 	require.NoError(t, err)
-	assert.NotNil(t, result)
-	assert.GreaterOrEqual(t, logger.warnCalls, 1)
+	assert.Equal(t, domain.RealmStrategyShared, row.Strategy)
+	assert.Equal(t, int32(len(users)), migrated.Load())
+	require.Len(t, pub.events, 1)
+	assert.Equal(t, domain.EventTrialReactivated, pub.events[0].Type)
+	assert.Equal(t, domain.TrialReactivatedReasonConversionRevert, pub.events[0].Data.(domain.TrialReactivatedPayload).Reason)
+
+	listedBefore := listed
+	result, err := svc.RevertConversion(context.Background(), "rev-slow", tenantID, 7, 14)
+	require.NoError(t, err, "the retry replays the stored result")
+	assert.Equal(t, "trial", result.Realm)
+	assert.Equal(t, string(domain.RealmStrategyShared), result.Strategy)
+	require.NoError(t, svc.Drain(context.Background()))
+	assert.Equal(t, listedBefore, listed, "the replay touches Keycloak not at all")
+	assert.Equal(t, int32(len(users)), migrated.Load())
+	assert.Equal(t, 1, deleted)
+	assert.Len(t, pub.events, 1, "TrialReactivated is emitted once")
+}
+
+// A revert longer than its own budget is cut off and recorded failed
+// (retryable), never left in_progress.
+func TestRevertConversion_DetachedBudgetExceeded_FailsTheKey(t *testing.T) {
+	svc, kc, realms, idem, _ := newProvisioningTestService(t)
+	svc.WithConvertTimeout(50 * time.Millisecond)
+	tenantID := uuid.New()
+	convertedAt := time.Now().UTC().Add(-time.Hour)
+	seedDedicatedRealm(realms, tenantID, &convertedAt)
+	kc.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+
+	_, err := svc.RevertConversion(context.Background(), "rev-budget", tenantID, 7, 14)
+	require.Error(t, err)
+	assert.Equal(t, domain.OpStatusFailed, idem.rows["rev-budget"].Status)
+}
+
+// A panic inside the detached revert must not crash the process: it is
+// recovered, the key is recorded failed (retryable) and the caller gets an
+// error.
+func TestRevertConversion_DetachedPanic_RecoveredAndFailsTheKey(t *testing.T) {
+	svc, kc, realms, idem, _ := newProvisioningTestService(t)
+	tenantID := uuid.New()
+	convertedAt := time.Now().UTC().Add(-time.Hour)
+	seedDedicatedRealm(realms, tenantID, &convertedAt)
+	kc.ListUsersByTenantFn = func(ctx context.Context, realmName string, tid uuid.UUID) ([]uuid.UUID, error) {
+		panic("keycloak adapter bug")
+	}
+
+	_, err := svc.RevertConversion(context.Background(), "rev-panic", tenantID, 7, 14)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "keycloak adapter bug")
+	assert.Equal(t, domain.OpStatusFailed, idem.rows["rev-panic"].Status)
+	require.NoError(t, svc.Drain(context.Background()))
 }

@@ -153,4 +153,55 @@ func TestTxRunner(t *testing.T) {
 		_, err = repo.FindByTenantID(withTenant(ctx, tenantID), tenantID)
 		require.Error(t, err, "the joined-tx write must have rolled back along with the rest of the transaction")
 	})
+
+	// RP-D32: RP-4 writes its `succeeded` ledger row (IdempotencyRepository
+	// .Complete) inside the revert's own RunInTx. Complete runs on a
+	// detached context, which keeps ctx's values, so it must join the
+	// active transaction rather than commit on its own: the ledger row and
+	// the tenant_realms write commit together, or neither does.
+	t.Run("IdempotencyComplete_JoinsTheActiveTransaction", func(t *testing.T) {
+		t.Parallel()
+		runner := pgadapter.NewTxRunner(appPool, nil)
+		realms := pgadapter.NewTenantRealmRepository(appPool)
+		ledger := pgadapter.NewIdempotencyRepository(appPool)
+
+		for _, fail := range []bool{false, true} {
+			tenantID := uuid.New()
+			tctx := withTenant(ctx, tenantID)
+			key := "revert:" + tenantID.String() + ":sub_1"
+			_, found, err := ledger.Begin(tctx, key, tenantID, domain.OpRevertConversion)
+			require.NoError(t, err)
+			require.False(t, found)
+			errBoom := errors.New("boom: failure after the ledger write")
+
+			err = runner.RunInTx(tctx, func(txCtx context.Context) error {
+				if err := realms.Upsert(txCtx, newSharedTrial(tenantID)); err != nil {
+					return err
+				}
+				if err := ledger.Complete(txCtx, key, []byte(`{"strategy":"shared"}`)); err != nil {
+					return err
+				}
+				if fail {
+					return errBoom
+				}
+				return nil
+			})
+
+			existing, found, beginErr := ledger.Begin(tctx, key, tenantID, domain.OpRevertConversion)
+			require.NoError(t, beginErr)
+			_, findErr := realms.FindByTenantID(tctx, tenantID)
+			if fail {
+				require.ErrorIs(t, err, errBoom)
+				require.Error(t, findErr, "the realm write rolled back")
+				assert.True(t, found, "the key is still the in-flight claim, not a stored 200")
+				assert.Equal(t, domain.OpStatusInProgress, existing.Status, "the ledger write rolled back with it")
+				continue
+			}
+			require.NoError(t, err)
+			require.NoError(t, findErr, "the realm write committed")
+			require.True(t, found)
+			assert.Equal(t, domain.OpStatusSucceeded, existing.Status, "the ledger row committed with it")
+			assert.JSONEq(t, `{"strategy":"shared"}`, string(existing.Result))
+		}
+	})
 }

@@ -16,12 +16,13 @@ import (
 // GetRealm handles RP-11 (GET /tenants/:id/realm).
 //
 // @Summary      RP-11 — Get realm info including active IdP count
-// @Description  Returns the tenant's current realm record: realm name, strategy (shared/dedicated), lifecycle status, Keycloak shard, record_version, and idp_count. idp_count is the number of active (status=active) SAML/OIDC IdP configurations — excludes disabled and pending_validation. idp_count is always 0 for shared-strategy (trial) tenants (RP-6 blocks IdP configuration there). On IdP repository failure the endpoint returns 503 db_unavailable or 503 request_timeout — never a silent 0 that could permit an SSO-losing plan downgrade (CD-20). Named callers: Core (iam-org-membership, iam-system principal, I-18 plan-change-check — reads idp_count to block an SSO-losing plan downgrade, CD-20), Billing (commercial-system principal, CD-19 allow-list — interim SSO guard), Signup BFF, Org & Membership (both iam-system). CD-19 NetworkPolicy and mesh AuthorizationPolicy (billing namespace → this route) are implemented in deploy/helm/templates/. Read-only; no side effects.
+// @Description  Returns the tenant's current realm record: realm name, strategy (shared/dedicated), lifecycle status, Keycloak shard, record_version, and idp_count. idp_count is the number of active (status=active) SAML/OIDC IdP configurations — excludes disabled and pending_validation. idp_count is always 0 for shared-strategy (trial) tenants (RP-6 blocks IdP configuration there). On IdP repository failure the endpoint returns 503 db_unavailable or 503 request_timeout — never a silent 0 that could permit an SSO-losing plan downgrade (CD-20). Named callers: Core (iam-org-membership, iam-system principal, I-18 plan-change-check — reads idp_count to block an SSO-losing plan downgrade, CD-20), Billing (commercial-system principal, CD-19 allow-list — the B-O7 operator saga view; Billing's SSO-downgrade guard is Core's I-18), Org & Membership (iam-system). CD-19 NetworkPolicy and mesh AuthorizationPolicy (billing namespace → this route) are implemented in deploy/helm/templates/. Read-only; no side effects.
 // @Tags         Lifecycle
 // @Produce      json
 // @Param        id  path      string  true  "Tenant UUID"  format(uuid)
 // @Success      200 {object}  service.GetRealmResult
 // @Failure      400 {object}  ProblemResponse  "INVALID_REQUEST"
+// @Failure      403 {object}  ProblemResponse  "INSUFFICIENT_ROLE (caller is neither iam-system nor commercial-system) OR TENANT_MISMATCH"
 // @Failure      404 {object}  ProblemResponse  "TENANT_REALM_NOT_FOUND"
 // @Failure      503 {object}  ProblemResponse  "DB_UNAVAILABLE or REQUEST_TIMEOUT (IdP count query failed — never returns silent zero)"
 // @Security     SystemRole

@@ -64,6 +64,50 @@ func TestCD19_CommercialSystem_RouteMatrix(t *testing.T) {
 	}
 }
 
+// cd19BillingOnlyRoutes are the routes iam-system may NOT call: RP-4 is
+// Billing's alone (LLD §5.4.1). Must match the Istio DENY policy on
+// */revert-conversion (check-cd19-access-matrix.py asserts that in CI).
+var cd19BillingOnlyRoutes = map[string]bool{
+	"POST /api/v1/internal/tenants/:id/revert-conversion": true, // RP-4
+}
+
+// TestCD19_IAMSystem_RouteMatrix walks every /api/v1/internal route as
+// iam-system: exactly the Billing-only routes are 403 INSUFFICIENT_ROLE.
+// Operator-only routes (RP-13/RP-14) are also 403 for a bare iam-system
+// caller, so their denial is told apart by the operator header set.
+func TestCD19_IAMSystem_RouteMatrix(t *testing.T) {
+	d := newServiceDeps()
+	router := NewRouter(RouterConfig{GinConfig: testGinConfig, Handlers: d.handler()})
+
+	reached := map[string]bool{}
+	for _, rt := range router.engine.Routes() {
+		if !strings.HasPrefix(rt.Path, "/api/v1/internal/") {
+			continue
+		}
+		key := rt.Method + " " + rt.Path
+		path := concretePath(rt.Path)
+		headers := withHeader(operatorHeaders(), "Idempotency-Key", "cd19-sys-matrix-"+uuid.NewString())
+		rec := doRequest(router.Handler(), rt.Method, path, headers, "{}")
+
+		denied := rec.Code == http.StatusForbidden && decodeError(t, rec).ErrorCode == "INSUFFICIENT_ROLE"
+		if cd19BillingOnlyRoutes[key] {
+			if !denied {
+				t.Errorf("%s: iam-system must get 403 INSUFFICIENT_ROLE (Billing-only route), got %d: %s", key, rec.Code, rec.Body.String())
+			}
+			reached[key] = true
+			continue
+		}
+		if denied {
+			t.Errorf("%s: iam-system must pass the role gate, got 403 INSUFFICIENT_ROLE", key)
+		}
+	}
+	for key := range cd19BillingOnlyRoutes {
+		if !reached[key] {
+			t.Errorf("%s: Billing-only route is not registered", key)
+		}
+	}
+}
+
 // concretePath fills every :param segment with a UUID (every path parameter
 // here is a tenant id, a Keycloak user id or an IdP alias; a UUID is a valid
 // value for all three).

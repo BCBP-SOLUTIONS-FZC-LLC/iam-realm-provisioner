@@ -14,9 +14,10 @@ import (
 // DefaultInProgressLease is how long an `in_progress` row is trusted to
 // belong to a live execution. After it, Begin reclaims the row (a crashed
 // pod, a SIGKILL, or a Fail that could not be written). It must exceed the
-// longest operation this service runs — RP-3 conversion's detached budget
-// (CONVERT_TIMEOUT, 10m default) — or a still-running conversion could be
-// executed a second time concurrently.
+// longest operation this service runs — the detached budget RP-3
+// conversions and RP-4 reverts share (CONVERT_TIMEOUT, 10m default) — or a
+// still-running conversion or revert could be executed a second time
+// concurrently.
 const DefaultInProgressLease = 15 * time.Minute
 
 // ledgerWriteTimeout bounds Complete/Fail, which run detached from the

@@ -244,25 +244,25 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "invalid_request OR missing_idempotency_key",
+                        "description": "INVALID_REQUEST OR MISSING_IDEMPOTENCY_KEY",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "403": {
-                        "description": "insufficient_role (caller not in CD-19 allow-list)",
+                        "description": "INSUFFICIENT_ROLE (caller not in CD-19 allow-list)",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "404": {
-                        "description": "tenant_realm_not_found",
+                        "description": "TENANT_REALM_NOT_FOUND",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "409": {
-                        "description": "operation_in_progress OR realm_already_dedicated OR realm_name_unavailable OR tenant_offboarded OR optimistic_lock_conflict OR credential_replay_expired",
+                        "description": "OPERATION_IN_PROGRESS OR REALM_ALREADY_DEDICATED OR REALM_NAME_UNAVAILABLE OR TENANT_OFFBOARDED OR OPTIMISTIC_LOCK_CONFLICT",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
@@ -274,13 +274,13 @@ const docTemplate = `{
                         }
                     },
                     "502": {
-                        "description": "conversion_failed",
+                        "description": "CONVERSION_FAILED (incl. a failed Token Service mint) OR KEYCLOAK_UNAVAILABLE",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "503": {
-                        "description": "db_unavailable OR keycloak_unavailable OR token_service_unavailable",
+                        "description": "DB_UNAVAILABLE OR REQUEST_TIMEOUT",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
@@ -581,7 +581,7 @@ const docTemplate = `{
                         "TenantID": []
                     }
                 ],
-                "description": "Returns the tenant's current realm record: realm name, strategy (shared/dedicated), lifecycle status, Keycloak shard, record_version, and idp_count. idp_count is the number of active (status=active) SAML/OIDC IdP configurations — excludes disabled and pending_validation. idp_count is always 0 for shared-strategy (trial) tenants (RP-6 blocks IdP configuration there). On IdP repository failure the endpoint returns 503 db_unavailable or 503 request_timeout — never a silent 0 that could permit an SSO-losing plan downgrade (CD-20). Named callers: Core (iam-org-membership, iam-system principal, I-18 plan-change-check — reads idp_count to block an SSO-losing plan downgrade, CD-20), Billing (commercial-system principal, CD-19 allow-list — interim SSO guard), Signup BFF, Org \u0026 Membership (both iam-system). CD-19 NetworkPolicy and mesh AuthorizationPolicy (billing namespace → this route) are implemented in deploy/helm/templates/. Read-only; no side effects.",
+                "description": "Returns the tenant's current realm record: realm name, strategy (shared/dedicated), lifecycle status, Keycloak shard, record_version, and idp_count. idp_count is the number of active (status=active) SAML/OIDC IdP configurations — excludes disabled and pending_validation. idp_count is always 0 for shared-strategy (trial) tenants (RP-6 blocks IdP configuration there). On IdP repository failure the endpoint returns 503 db_unavailable or 503 request_timeout — never a silent 0 that could permit an SSO-losing plan downgrade (CD-20). Named callers: Core (iam-org-membership, iam-system principal, I-18 plan-change-check — reads idp_count to block an SSO-losing plan downgrade, CD-20), Billing (commercial-system principal, CD-19 allow-list — the B-O7 operator saga view; Billing's SSO-downgrade guard is Core's I-18), Org \u0026 Membership (iam-system). CD-19 NetworkPolicy and mesh AuthorizationPolicy (billing namespace → this route) are implemented in deploy/helm/templates/. Read-only; no side effects.",
                 "produces": [
                     "application/json"
                 ],
@@ -608,6 +608,12 @@ const docTemplate = `{
                     },
                     "400": {
                         "description": "INVALID_REQUEST",
+                        "schema": {
+                            "$ref": "#/definitions/http.ProblemResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "INSUFFICIENT_ROLE (caller is neither iam-system nor commercial-system) OR TENANT_MISMATCH",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
@@ -705,7 +711,7 @@ const docTemplate = `{
             "post": {
                 "security": [
                     {
-                        "SystemRole": []
+                        "CommercialRole": []
                     },
                     {
                         "TenantID": []
@@ -714,7 +720,7 @@ const docTemplate = `{
                         "IdempotencyKey": []
                     }
                 ],
-                "description": "Rolls back a conversion within the 7-day revert window. Migrates users back to the shared trial realm and deletes the dedicated realm. Named callers: Billing (commercial-system principal, CD-19 allow-list — on fraud/chargeback dispute; which Stripe signal triggers the call is a Billing-side decision, CD-10). 7-day window is enforced for ALL callers including commercial-system (409 revert_window_expired). Audit actor: the caller's principal is logged. Body is optional; reason is informational only.",
+                "description": "Rolls back a conversion within the 7-day revert window. Migrates users back to the shared trial realm and deletes the dedicated realm. Sole caller: Billing (commercial-system principal, CD-19 — on fraud/chargeback dispute; which Stripe signal triggers the call is a Billing-side decision, CD-10); iam-system gets 403 insufficient_role, since a revert Billing did not start would leave its subscription active (LLD §5.4.1). The 7-day window is enforced (409 revert_window_expired). Runs detached from the request like RP-3: if the request ends first the caller gets 409 operation_in_progress and a retry with the same Idempotency-Key replays the result. Audit actor: the caller's principal is logged. Body is optional; reason is accepted but discarded (never stored or logged).",
                 "consumes": [
                     "application/json"
                 ],
@@ -734,7 +740,7 @@ const docTemplate = `{
                         "in": "path"
                     },
                     {
-                        "description": "Optional revert reason",
+                        "description": "Optional revert reason (discarded)",
                         "name": "request",
                         "in": "body",
                         "schema": {
@@ -750,19 +756,25 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "invalid_request OR missing_idempotency_key",
+                        "description": "INVALID_REQUEST OR MISSING_IDEMPOTENCY_KEY",
+                        "schema": {
+                            "$ref": "#/definitions/http.ProblemResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "INSUFFICIENT_ROLE (caller is not commercial-system)",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "404": {
-                        "description": "tenant_realm_not_found",
+                        "description": "TENANT_REALM_NOT_FOUND",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "409": {
-                        "description": "operation_in_progress OR revert_window_expired",
+                        "description": "OPERATION_IN_PROGRESS OR REVERT_WINDOW_EXPIRED OR OPTIMISTIC_LOCK_CONFLICT",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
@@ -773,8 +785,14 @@ const docTemplate = `{
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
+                    "502": {
+                        "description": "CONVERSION_FAILED OR KEYCLOAK_UNAVAILABLE",
+                        "schema": {
+                            "$ref": "#/definitions/http.ProblemResponse"
+                        }
+                    },
                     "503": {
-                        "description": "db_unavailable OR keycloak_unavailable OR token_service_unavailable",
+                        "description": "DB_UNAVAILABLE OR REQUEST_TIMEOUT",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
@@ -1323,8 +1341,14 @@ const docTemplate = `{
                     "maxLength": 128
                 },
                 "plan": {
+                    "description": "The plan the tenant converts to; any other value is 400 invalid_request.",
                     "type": "string",
-                    "maxLength": 32
+                    "maxLength": 32,
+                    "enum": [
+                        "starter",
+                        "pro",
+                        "enterprise"
+                    ]
                 }
             }
         },
@@ -1735,6 +1759,12 @@ const docTemplate = `{
         }
     },
     "securityDefinitions": {
+        "CommercialRole": {
+            "description": "Must contain \"commercial-system\" (Billing, CD-19). RP-4 only: \"iam-system\" gets 403 insufficient_role (LLD rev 1.57, RP-D31).",
+            "type": "apiKey",
+            "name": "x-tenant-roles",
+            "in": "header"
+        },
         "IdempotencyKey": {
             "description": "Caller-supplied UUID v4. Required on all mutating endpoints. Reusing a key for a completed operation replays the stored result.",
             "type": "apiKey",
@@ -1748,7 +1778,7 @@ const docTemplate = `{
             "in": "header"
         },
         "SystemRole": {
-            "description": "Must contain \"iam-system\". Injected by the API gateway / mesh; never set by callers directly.",
+            "description": "Must contain \"iam-system\" (RP-3 and RP-11 also accept \"commercial-system\", CD-19). Injected by the API gateway / mesh; never set by callers directly.",
             "type": "apiKey",
             "name": "x-tenant-roles",
             "in": "header"

@@ -4,7 +4,7 @@ The Realm Provisioner Service — the **single writer to the Keycloak Admin API*
 
 **Repository:** `github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner`
 **Module:** Go 1.26.11 · private module · deployed as three binaries from one image (`cmd/server`, `cmd/reconciler`, `cmd/migrate`)
-**Design:** Refines the IAM HLD (`IAM HLD v1.42`, §5.2); LLD **v1.56 Approved** (`docs/lld/iam-lld-realm-provisioner-service.md`)
+**Design:** Refines the IAM HLD (`IAM HLD v1.42`, §5.2); LLD **v1.57 Approved** (`docs/lld/iam-lld-realm-provisioner-service.md`)
 
 ---
 
@@ -44,25 +44,25 @@ This is enforced structurally, not just by convention: `internal/adapter/outboun
 
 All 17 endpoints (RP-1..RP-17) live under one mesh-internal prefix, `/api/v1/internal/*` — this service has almost no public surface. `/healthz`/`/readyz` and the `/asyncapi`/`/asyncapi.yaml` docs surface sit outside that group, unauthenticated. `/metrics` is served on its **own** port (`METRICS_PORT=9090`), never on the main router. Source of truth: `internal/adapter/inbound/http/router.go`.
 
-**Middleware chain** (`registerInternalRoutes`): 1 MB body-size cap → `gincommon.ObservabilityMiddlewares` (with `TimeoutMiddleware(30s)` innermost, via `Config.RequestTimeout`) → `gincommon.ProtectedMiddlewares` (`RequireAuth` + `ContextMiddleware`) → `GUCBridgeMiddleware` (binds `app.tenant_id` transaction-locally, RLS-6) → `RequireJSONContentType` → `RequireSystemRole` (defense-in-depth — mesh mTLS + NetworkPolicy is primary) → per-route `RequireIdempotencyKey` / `RequireOperatorRole`.
+**Middleware chain** (`registerInternalRoutes`): 1 MB body-size cap → `gincommon.ObservabilityMiddlewares` (with `TimeoutMiddleware(30s)` innermost, via `Config.RequestTimeout`) → `gincommon.ProtectedMiddlewares` (`RequireAuth` + `ContextMiddleware`) → `GUCBridgeMiddleware` (binds `app.tenant_id` transaction-locally, RLS-6) → `RequireJSONContentType` → `RequireSystemRole` (defense-in-depth — mesh mTLS + NetworkPolicy is primary) (RP-3/RP-11 group: `RequireSystemOrCommercial`; RP-4 group: `RequireCommercialSystem` — commercial-system only) → per-route `RequireIdempotencyKey` / `RequireOperatorRole`.
 
 Every mutating endpoint below marked "required" enforces `RequireIdempotencyKey`: a missing header is `400 missing_idempotency_key`; a reused key against an in-flight operation is `409 operation_in_progress`; a reused key against a `failed` operation, or an `in_progress` one older than `IDEMPOTENCY_IN_PROGRESS_LEASE` (15m — its pod died), is reclaimed and re-executed (every step is a Keycloak-effect-first reconcile, so it converges); a reused key against a `succeeded` operation replays the stored JSON result rather than re-executing.
 
-### Internal routes (system-authenticated, 15)
+### Internal routes (15 — system-authenticated; RP-3/RP-11 also admit `commercial-system`, RP-4 admits only `commercial-system`)
 
 | # | Method & Path | Idempotency-Key | Purpose |
 |---|---|---|---|
 | RP-1 | `POST /tenants/provision-trial` | required | Create a trial user in the shared `trial` realm, stamp `tenant_id`, trigger `VERIFY_EMAIL`. `plan` ∈ `starter`\|`pro`\|`enterprise`. Requires `terms_acceptance` (see §3 below). Emits `TenantIdentityProvisioned`. |
 | RP-2 | `POST /tenants/provision-direct` | required | Provision a **dedicated** realm straight away: create realm from template, register OIDC clients, create admin user. Requires `terms_acceptance`. Emits `TenantIdentityProvisioned` + `TenantRealmReady` + `DirectPaidSignup` + `TenantConverted{direct_signup:true}`. |
 | RP-3 | `POST /tenants/:id/convert` | required | Trial → dedicated conversion: create dedicated realm, migrate every trial user (`sub`-preserving; credentials cannot move, so each user gets `UPDATE_PASSWORD` + MFA re-enrollment and an emailed set-up link, G-2), signing only this tenant's users out of the shared realm (G-3). Emits `TenantRealmReady` + `TenantConverted{direct_signup:false}`. |
-| RP-4 | `POST /tenants/:id/revert-conversion` | required | Undo Convert within the 7-day reversal window: migrate users back, tear down the dedicated realm, and re-mint the tenant's `platform-automation` client back in the shared realm (§2.5 — the dedicated realm's client died with the realm). `409 revert_window_expired` past the window. Emits `TrialReactivated`. Named callers: Billing (on fraud/chargeback dispute, CD-10). |
+| RP-4 | `POST /tenants/:id/revert-conversion` | required | Undo Convert within the 7-day reversal window: migrate users back, tear down the dedicated realm, and re-mint the tenant's `platform-automation` client back in the shared realm (§2.5 — the dedicated realm's client died with the realm). `409 revert_window_expired` past the window. Emits `TrialReactivated`. Runs detached from the request like RP-3 (`409 operation_in_progress` → retry with the same key). **Billing only** (`commercial-system`, on fraud/chargeback dispute, CD-10); `iam-system` gets `403` (RP-D31). |
 | RP-5 | `POST /tenants/:id/users` | required | Create an invited user in the tenant's current realm with `required_actions` applied verbatim. No local persistence. |
 | RP-6 | `PUT /tenants/:id/idp` | required | Configure a SAML/OIDC IdP behind the §11.6 region-portability gate. Requires a `dedicated` realm (`409 idp_requires_dedicated_realm` otherwise). |
 | RP-7 | `DELETE /tenants/:id/idp/:alias` | — | Remove an IdP — Keycloak, then the OpenBao secret, then the local row (+ its `TenantIdpConfigChanged` audit entry, same tx). Idempotent. |
 | RP-8 | `PATCH /tenants/:id/realm-config` | — | Apply an allow-listed realm-level setting; on transient Keycloak failure, records a `pending` reconciliation row instead of failing the caller (RP-INV-6, local-intent-first). |
 | RP-9 | `POST /tenants/:id/users/:keycloak_user_id/mfa-reset` | — | Delete every OTP/WebAuthn credential; re-adds `CONFIGURE_TOTP` if the user still holds `requires-mfa`. Fail-closed, no reconciler. |
 | RP-10 | `POST /tenants/:id/reactivate` | required | Re-enable a disabled trial user or a suspended dedicated realm — reverses **both** a billing-lapse and an operator suspension from one endpoint. `409 tenant_offboarded` if terminal. |
-| RP-11 | `GET /tenants/:id/realm` | — | Read-only: current realm name/strategy/shard/status, and `idp_count` (count of active IdP configurations; CD-20 — Billing reads this as interim SSO-downgrade guard). |
+| RP-11 | `GET /tenants/:id/realm` | — | Read-only: current realm name/strategy/shard/status, and `idp_count` (count of active IdP configurations; Core's I-18 plan-change-check reads it to block an SSO-losing downgrade, CD-20). Billing reads RP-11 for its B-O7 operator saga view. |
 | RP-12 | `POST /tenants/:id/expire-trial` | required | Idempotent per-tenant trial-expiry effect; called once per row by RP-C1, also directly callable. |
 | RP-15 | `DELETE /tenants/:id/users/:keycloak_user_id` | — | Idempotent Keycloak user delete — deleting an absent user is a success. |
 | RP-16 | `POST /tenants/:id/users/:keycloak_user_id/revoke-sessions` | — | Idempotent, best-effort/fail-open session/token revocation. |
@@ -168,7 +168,7 @@ iam-realm-provisioner/
 │   ├── asyncapi.yaml                  # AsyncAPI 3.0 — iam-tenant-events (9 published) + 3 inbound SQS channels + 3 downstream Commercial consumer queue references (CD-26)
 │   └── embed.go                       # //go:embed asyncapi.yaml — served from the compiled binary, no source tree in the image
 ├── deploy/                            # Helm chart, AWS IAM policy, OpenBao policy, Prometheus alerts, Keycloak realm template
-├── docs/lld/                          # LLD v1.56
+├── docs/lld/                          # LLD v1.57
 ├── docs/observability/                # Observability Standard implementation, generated metric registry, metric migration history, per-alert runbooks
 ├── docs/runbook.md                    # Operator procedures for the headline incident scenarios (§24)
 ├── docs/runbook-schema-registry.md    # Schema-governance operator runbook (shared iam-tenant-events registry)
@@ -226,7 +226,7 @@ This section is for platform service authors calling this service, or subscribin
 Every caller must:
 
 1. Run on the **internal service mesh** (mTLS + NetworkPolicy). There is no public route to `/api/v1/internal/*`.
-2. Forward `x-user-id`, `x-tenant-id`, and `x-tenant-roles` headers, gateway/mesh-injected after mTLS authentication — this service checks `rc.IsSystem()` (`iam-system` role) on every internal route and `rc.IsOperator()` (`platform_operator` role) additionally on RP-13/RP-14.
+2. Forward `x-user-id`, `x-tenant-id`, and `x-tenant-roles` headers, gateway/mesh-injected after mTLS authentication — this service checks `rc.IsSystem()` (`iam-system` role) on every internal route except RP-3/RP-11 (`iam-system` or `commercial-system`) and RP-4 (`commercial-system` only — `iam-system` gets `403`), and `rc.IsOperator()` (`platform_operator` role) additionally on RP-13/RP-14.
 3. Send an `Idempotency-Key` header (non-empty, ≤ 256 chars) on every route marked "required" in the API overview table above.
 
 ### 2. HTTP client setup
@@ -941,7 +941,7 @@ This service sits on **no synchronous request-path dependency for any other serv
 |---|---|---|---|
 | RP-1 / RP-2 provision | Keycloak Admin API | fail-closed | `502 keycloak_unavailable`; no local commit; retry with the same `Idempotency-Key` |
 | RP-3 / RP-4 convert / revert | Keycloak Admin API | fail-closed | Compensating `DeleteRealmIfExists`; no local dedicated row |
-| RP-1 / RP-2 / RP-3 / RP-4 platform-automation mint | Token Service (TS-4 register, TS-1 issue, §2.5) | fail-closed | `502 token_service_unavailable` / `409 rotation_in_flight` / `409 optimistic_lock_conflict` / `409 credential_replay_expired` (TS-D22); a freshly-minted Keycloak client is best-effort deleted on failure, never a resumed one; no local commit |
+| RP-1 / RP-2 / RP-3 / RP-4 platform-automation mint | Token Service (TS-4 register, TS-1 issue, §2.5) | fail-closed | RP-1 / RP-2: `503 token_service_unavailable` / `409 rotation_in_flight` / `409 optimistic_lock_conflict` / `409 credential_replay_expired` (TS-D22); RP-3 / RP-4: any mint failure → `502 conversion_failed`; a freshly-minted Keycloak client is best-effort deleted on failure, never a resumed one; no local commit |
 | `orphaned-signup-reap` — principal revoke | Token Service (TS-7 POST `.../service-accounts/platform-automation/revoke`) | fail-closed, per tenant | Rolls the tenant back (`deferred`), retried next run; a 404 is done only with `errorCode` `PRINCIPAL_NOT_FOUND` |
 | RP-3 Convert — old-credential revoke | Token Service (TS-3 read + TS-2 POST `.../credentials/:version/revoke`) | best-effort, post-commit | Logged and non-fatal; the old shared-realm credential remains active until TS's own rotation sweep; `503 token_service_unavailable` or missing rotating version → skipped with WARN |
 | RP-11 GetRealm — IdP count query | `keycloak_idp_configs` (same Postgres pool) | fail-closed (503, never silent 0) | `503 db_unavailable` or `503 request_timeout` — never silently returns 0 (which would permit an SSO-losing plan downgrade) |

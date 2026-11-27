@@ -28,19 +28,19 @@ section() { echo; echo "── $1 ───────────────�
 # ── 4. SQS RedrivePolicy ─────────────────────────────────────────────────────
 section "Item 4 — SQS inbound queues have RedrivePolicy (maxReceiveCount=5)"
 for QUEUE in membership-realm-q tenant-realm-q billing-realm-q; do
-  URL=$(aws sqs get-queue-url --queue-name "iam-${QUEUE}" --region "$REGION" \
+  URL=$(aws sqs get-queue-url --queue-name "${QUEUE}" --region "$REGION" \
         --query QueueUrl --output text 2>/dev/null || true)
   if [[ -z "$URL" ]]; then
-    fail "iam-${QUEUE} does not exist" "Apply deploy/iam/sqs.tf.example via Terraform"
+    fail "${QUEUE} does not exist" "Apply deploy/iam/sqs.tf.example via Terraform"
     continue
   fi
   POLICY=$(aws sqs get-queue-attributes --queue-url "$URL" --region "$REGION" \
     --attribute-names RedrivePolicy --query 'Attributes.RedrivePolicy' --output text 2>/dev/null || true)
   if [[ -z "$POLICY" || "$POLICY" == "None" ]]; then
-    fail "iam-${QUEUE} has no RedrivePolicy" "Apply deploy/iam/sqs.tf.example — startup panics without it"
+    fail "${QUEUE} has no RedrivePolicy" "Apply deploy/iam/sqs.tf.example — startup panics without it"
   else
     MRC=$(echo "$POLICY" | python3 -c "import sys,json; print(json.load(sys.stdin).get('maxReceiveCount','?'))" 2>/dev/null || echo "?")
-    pass "iam-${QUEUE} has RedrivePolicy (maxReceiveCount=${MRC})"
+    pass "${QUEUE} has RedrivePolicy (maxReceiveCount=${MRC})"
   fi
 done
 
