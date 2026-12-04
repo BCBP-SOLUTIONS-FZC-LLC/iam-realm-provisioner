@@ -47,6 +47,10 @@ type Config struct {
 	// created as-is, with no redirect URI at all (tests, local dev);
 	// EnsureSharedRealm refuses to run without it.
 	Web WebClientConfig
+	// PlatformWeb is the operator console's public client in the platform
+	// realm (LLD §12.3). Zero value = EnsurePlatformRealm creates no client
+	// (PLATFORM_WEB_BASE_URL unset).
+	PlatformWeb WebClientConfig
 	// Realm is the environment-specific realm settings (SMTP relay,
 	// themes) applied to every realm this service creates or converges.
 	// Zero value = left unmanaged (tests, local dev, an environment whose
