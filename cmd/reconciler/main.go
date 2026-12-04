@@ -1,6 +1,7 @@
 // Package main is the single-binary reconciler entry point (§13.1).
 // Selects a job by --job flag or RECONCILER_JOB env var and dispatches to
-// the matching handler. Each of the 9 CronJobs in
+// the matching handler. Each of the 9 scheduled CronJobs (and the on-demand, suspended
+// mfa-role-backfill) in
 // deploy/helm/templates/cronjobs.yaml invokes this binary with a different
 // --job value.
 package main
@@ -94,10 +95,15 @@ func run() int {
 		return 1
 	}
 	// A mistyped dry-run flag must stop the job, not fall back to a real run.
-	mfaBackfillDryRun, dryRunErr := parseDryRun(os.Getenv("MFA_BACKFILL_DRY_RUN"))
-	if dryRunErr != nil {
-		die("startup aborted: %v", dryRunErr)
-		return 1
+	// Only mfa-role-backfill reads it, so a bad value cannot stop the other
+	// jobs (GDPR erasure among them).
+	var mfaBackfillDryRun bool
+	if jobName == "mfa-role-backfill" {
+		var dryRunErr error
+		if mfaBackfillDryRun, dryRunErr = parseDryRun(os.Getenv("MFA_BACKFILL_DRY_RUN")); dryRunErr != nil {
+			die("startup aborted: %v", dryRunErr)
+			return 1
+		}
 	}
 	if jobName == "subscription-lapse" && !isDevEnv(appEnv) && os.Getenv("ORG_MEMBERSHIP_BASE_URL") == "" {
 		die("startup aborted: subscription-lapse requires ORG_MEMBERSHIP_BASE_URL — the suspend phase polls O&M's I-16 subscription-lapse endpoint")

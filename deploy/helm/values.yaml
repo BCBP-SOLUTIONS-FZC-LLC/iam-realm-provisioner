@@ -4,7 +4,8 @@
 # serves the HTTP API (RP-1..RP-16) AND runs the three inbound SQS
 # consumers (membership-realm-q, tenant-realm-q, billing-realm-q) plus the
 # transactional-outbox Runner in-process — same "one process, several
-# responsibilities" pattern as the sibling IAM services. Nine CronJobs
+# responsibilities" pattern as the sibling IAM services. Nine scheduled CronJobs (plus the
+# on-demand mfa-role-backfill, disabled and created suspended)
 # (RP-C1..RP-C4, orphaned-signup-reap, realm-converge, plus outbox-prune/
 # processed-events-prune/ledger-prune, §8.7-8.10, §15) run
 # from the SAME image (it carries both binaries — see the repo-root

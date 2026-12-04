@@ -5,7 +5,8 @@ own header comment names this file "deploy/helm/templates/cronjobs.yaml"):
 RP-C1..RP-C4 (§8.7-8.10), orphaned-signup-reap (§8.7), realm-converge
 (HLD G-5) and three
 maintenance jobs (outbox-prune, processed-events-prune, ledger-prune), each
-a --job value in cmd/reconciler/main.go's registry.
+a --job value in cmd/reconciler/main.go's registry; plus mfa-role-backfill
+(RP-D34), suspended and enabled only for a one-off run.
 
 Every CronJob runs the SAME image as the server Deployment, with `command`
 overridden to the reconciler binary and `--job=<jobName>` selecting the
