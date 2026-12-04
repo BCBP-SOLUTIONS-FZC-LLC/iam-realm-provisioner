@@ -197,6 +197,10 @@ func (m *fakeTenantRealmRepository) ListLiveDedicatedRealms(ctx context.Context,
 	return nil, nil
 }
 
+func (m *fakeTenantRealmRepository) ListLiveRealms(ctx context.Context, afterTenantID uuid.UUID, limit int) ([]*domain.TenantRealm, error) {
+	return nil, nil
+}
+
 func (m *fakeTenantRealmRepository) ListSuspendedPastRetention(ctx context.Context, retentionDays, limit int) ([]*domain.TenantRealm, error) {
 	var out []*domain.TenantRealm
 	for _, r := range m.rows {

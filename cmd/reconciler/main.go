@@ -47,6 +47,9 @@ var registry = map[string]jobs.Func{
 	"ledger-prune":           jobs.LedgerPrune,
 	"orphaned-signup-reap":   jobs.OrphanedSignupReap,
 	"realm-converge":         jobs.RealmConverge,
+	// mfa-role-backfill is on demand (no CronJob): run once after the A4
+	// deploy, see jobs.MfaRoleBackfill.
+	"mfa-role-backfill": jobs.MfaRoleBackfill,
 }
 
 func main() {
@@ -86,6 +89,16 @@ func run() int {
 
 	// Job-specific fail-fast: reject missing dependencies for the jobs that
 	// actually need them, rather than silently degrading mid-run (M7).
+	if jobName == "mfa-role-backfill" && os.Getenv("ORG_MEMBERSHIP_BASE_URL") == "" {
+		die("startup aborted: mfa-role-backfill requires ORG_MEMBERSHIP_BASE_URL — it asks O&M's I-8 who needs requires-mfa")
+		return 1
+	}
+	// A mistyped dry-run flag must stop the job, not fall back to a real run.
+	mfaBackfillDryRun, dryRunErr := parseDryRun(os.Getenv("MFA_BACKFILL_DRY_RUN"))
+	if dryRunErr != nil {
+		die("startup aborted: %v", dryRunErr)
+		return 1
+	}
 	if jobName == "subscription-lapse" && !isDevEnv(appEnv) && os.Getenv("ORG_MEMBERSHIP_BASE_URL") == "" {
 		die("startup aborted: subscription-lapse requires ORG_MEMBERSHIP_BASE_URL — the suspend phase polls O&M's I-16 subscription-lapse endpoint")
 		return 1
@@ -272,8 +285,11 @@ func run() int {
 	// suspend phase, see jobs.SubscriptionLapse) rather than failing every
 	// other reconciler job's dispatch.
 	var subscriptionLapses port.SubscriptionLapseReader
+	var orgMembership port.OrgMembershipClient
 	if omBaseURL := envOr("ORG_MEMBERSHIP_BASE_URL", ""); omBaseURL != "" {
-		subscriptionLapses = orgmembershipadapter.New(omBaseURL, envDuration("ORG_MEMBERSHIP_TIMEOUT_MS", 5*time.Second), rawLog)
+		omClient := orgmembershipadapter.New(omBaseURL, envDuration("ORG_MEMBERSHIP_TIMEOUT_MS", 5*time.Second), rawLog)
+		subscriptionLapses = omClient
+		orgMembership = omClient
 	}
 
 	// TokenService is used only by orphaned-signup-reap, to revoke an
@@ -313,6 +329,8 @@ func run() int {
 		Keycloak:           keycloakAdmin,
 		ObjectStore:        objectStore,
 		SubscriptionLapses: subscriptionLapses,
+		OrgMembership:      orgMembership,
+		DryRun:             mfaBackfillDryRun,
 		TokenService:       tokenService,
 		// GDPRScrubFn is the production §15.2 implementation: atomically
 		// deletes all tenant PII inside a BYPASSRLS sysPool transaction.
@@ -416,6 +434,19 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// parseDryRun reads MFA_BACKFILL_DRY_RUN: unset or empty is false, anything
+// strconv.ParseBool does not accept is an error.
+func parseDryRun(raw string) (bool, error) {
+	if raw == "" {
+		return false, nil
+	}
+	v, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("MFA_BACKFILL_DRY_RUN=%q is not a boolean", raw)
+	}
+	return v, nil
 }
 
 func envInt(key string, def int) int {

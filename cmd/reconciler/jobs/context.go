@@ -34,6 +34,12 @@ type Context struct {
 	Keycloak           port.KeycloakAdmin
 	ObjectStore        port.ObjectStore
 	SubscriptionLapses port.SubscriptionLapseReader // O&M's I-16 GET /subscription-lapses (§16 RP-C3)
+	// OrgMembership answers O&M's I-8 residual-MFA-requirement check for
+	// mfa-role-backfill. Nil unless that job runs (it needs ORG_MEMBERSHIP_BASE_URL).
+	OrgMembership port.OrgMembershipClient
+	// DryRun (MFA_BACKFILL_DRY_RUN) makes mfa-role-backfill report what it
+	// would assign without writing to Keycloak.
+	DryRun bool
 	// TokenService revokes an orphaned signup's automation principal (TS-7,
 	// orphaned-signup-reap, §8.7). Nil when TOKEN_SERVICE_BASE_URL is unset;
 	// the reaper then defers any tenant that has a recorded principal.

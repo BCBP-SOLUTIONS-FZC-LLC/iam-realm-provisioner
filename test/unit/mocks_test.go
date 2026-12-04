@@ -221,6 +221,10 @@ func (m *mockTenantRealmRepository) ListLiveDedicatedRealms(ctx context.Context,
 	return nil, nil
 }
 
+func (m *mockTenantRealmRepository) ListLiveRealms(ctx context.Context, afterTenantID uuid.UUID, limit int) ([]*domain.TenantRealm, error) {
+	return nil, nil
+}
+
 func (m *mockTenantRealmRepository) ListSuspendedPastRetention(ctx context.Context, retentionDays, limit int) ([]*domain.TenantRealm, error) {
 	var out []*domain.TenantRealm
 	for _, r := range m.rows {

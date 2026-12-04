@@ -81,6 +81,10 @@ func (m *loadTenantRealmRepository) ListLiveDedicatedRealms(ctx context.Context,
 	return nil, nil
 }
 
+func (m *loadTenantRealmRepository) ListLiveRealms(ctx context.Context, afterTenantID uuid.UUID, limit int) ([]*domain.TenantRealm, error) {
+	return nil, nil
+}
+
 func (m *loadTenantRealmRepository) ListSuspendedPastRetention(_ context.Context, _, _ int) ([]*domain.TenantRealm, error) {
 	return nil, nil
 }

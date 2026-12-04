@@ -815,3 +815,33 @@ cronjobs:
       limits:
         cpu: 250m
         memory: 128Mi
+  mfaRoleBackfill:
+    # On demand, NOT scheduled (A4, LLD rev 1.58/1.59, RP-D34): run once per
+    # environment after the A4 deploy to give requires-mfa to owners and
+    # admins created before RP-1/RP-2 assigned it. Off by default. To run it:
+    # set enabled: true (the CronJob is created suspended, so it never fires on
+    # its own), then
+    #   kubectl -n iam create job --from=cronjob/<release>-mfa-role-backfill mfa-backfill-1
+    # First with env.MFA_BACKFILL_DRY_RUN: "true" (logs what it would assign),
+    # then "false". Set enabled: false again afterwards. Needs
+    # ORG_MEMBERSHIP_BASE_URL (already in env above).
+    enabled: false
+    suspend: true
+    schedule: "0 0 1 1 *"         # never fires: suspend is true
+    jobName: mfa-role-backfill
+    concurrencyPolicy: Forbid
+    successfulJobsHistoryLimit: 3
+    failedJobsHistoryLimit: 3
+    # One Keycloak and one O&M call per user, at KEYCLOAK_RATE_LIMIT_RPS.
+    # activeDeadlineSeconds must exceed RECONCILER_TIMEOUT (see realmConfigReconcile).
+    env:
+      RECONCILER_TIMEOUT: "50m"
+      MFA_BACKFILL_DRY_RUN: "true"
+    activeDeadlineSeconds: 3300
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 250m
+        memory: 128Mi

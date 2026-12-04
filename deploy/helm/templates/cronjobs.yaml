@@ -1,5 +1,6 @@
 {{- /*
-Nine reconciler CronJobs, all from ONE manifest (cmd/reconciler/main.go's
+Nine scheduled reconciler CronJobs (plus the on-demand, suspended-by-default
+mfa-role-backfill, off unless enabled), all from ONE manifest (cmd/reconciler/main.go's
 own header comment names this file "deploy/helm/templates/cronjobs.yaml"):
 RP-C1..RP-C4 (§8.7-8.10), orphaned-signup-reap (§8.7), realm-converge
 (HLD G-5) and three
@@ -21,6 +22,7 @@ metadata:
     app.kubernetes.io/component: cronjob-{{ $job.jobName }}
 spec:
   schedule: {{ $job.schedule | quote }}
+  suspend: {{ default false $job.suspend }}
   concurrencyPolicy: {{ $job.concurrencyPolicy }}
   successfulJobsHistoryLimit: {{ $job.successfulJobsHistoryLimit }}
   failedJobsHistoryLimit: {{ $job.failedJobsHistoryLimit }}

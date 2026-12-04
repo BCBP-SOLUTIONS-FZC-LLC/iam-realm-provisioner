@@ -77,6 +77,10 @@ var (
 
 	kcAdmin   *keycloakadapter.Admin
 	kcBaseURL string
+
+	// sysRealms is the BYPASSRLS tenant_realms repository, for the
+	// reconciler jobs a scenario runs directly.
+	sysRealms port.TenantRealmRepository
 )
 
 // noopLogger satisfies port.Logger with no-ops, keeping e2e output focused
@@ -304,6 +308,7 @@ func runE2ESuite(m *testing.M) (int, error) {
 	auditRepo := pgadapter.NewPendingAuditEntryRepository(appPool, auditEnq)
 
 	sysRealmRepo := pgadapter.NewTenantRealmRepository(sysPool)
+	sysRealms = sysRealmRepo
 	provisioningSvc := service.NewProvisioningService(
 		tenantRealmRepo, idempotencyRepo, kcAdmin, fakeTokenService{}, txRunner, auditRepo, sharedRealm, nil,
 	).WithLogger(noopLogger{}).
