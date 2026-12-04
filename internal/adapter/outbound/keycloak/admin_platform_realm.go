@@ -103,7 +103,34 @@ func (a *Admin) convergePlatformRealm(ctx context.Context, tok, realmName string
 	if err := a.enforceOTPForAll(ctx, tok, realmName); err != nil {
 		return err
 	}
-	return a.applyPlatformTokenSettings(ctx, tok, realmName)
+	if err := a.applyPlatformTokenSettings(ctx, tok, realmName); err != nil {
+		return err
+	}
+	return a.ensurePlatformWebClient(ctx, tok, realmName)
+}
+
+// ensurePlatformWebClient converges the operator console's public client
+// (LLD §12.3): PKCE S256, exact redirect and post-logout URIs, the access
+// token audience mapper (the gateway's aud check) and the ID-token-only
+// name/email mappers, like every public client (RP-D22). A no-op when
+// PLATFORM_WEB_BASE_URL is unset.
+func (a *Admin) ensurePlatformWebClient(ctx context.Context, tok, realmName string) error {
+	w := a.cfg.PlatformWeb
+	if !w.configured() {
+		return nil
+	}
+	if err := a.ensureClient(ctx, tok, realmName, w.operatorClient()); err != nil {
+		return wrapErr("ensure_platform_realm: web_client", err)
+	}
+	for _, m := range publicClientMappers(w.ClientID) {
+		if err := a.ensureClientMapper(ctx, tok, realmName, w.ClientID, m); err != nil {
+			return wrapErr("ensure_platform_realm: "+*m.Name+"_mapper", err)
+		}
+	}
+	if err := a.ensureOptionalOnlyScopes(ctx, tok, realmName, w.ClientID); err != nil {
+		return wrapErr("ensure_platform_realm: client_scopes", err)
+	}
+	return nil
 }
 
 // enforceOTPForAll sets the "Browser - Conditional OTP" subflow in the

@@ -179,6 +179,14 @@ env:
   # Enrichment's OPERATOR_REALM_ISSUER (OP-G3) and the gateway's platform-realm
   # jwt_authn provider (OP-G2, platform edge). Unset to skip the bootstrap.
   PLATFORM_REALM_NAME: "bcbp-platform"
+  # The operator console's public OIDC client in the platform realm (LLD
+  # §12.3, RP-D36). PLATFORM_WEB_BASE_URL is the console's bare https origin
+  # (exact redirect <origin>/auth/callback, post-logout <origin>/); it is
+  # per environment and never defaulted, so unset creates no client.
+  # PLATFORM_WEB_CLIENT_ID must equal the SDK's auth.operatorClientId.
+  PLATFORM_WEB_BASE_URL: ""
+  PLATFORM_WEB_EXTRA_BASE_URLS: ""
+  PLATFORM_WEB_CLIENT_ID: "platform-web"
   REALM_TEMPLATE_VERSION: "v1"
   # The versioned template the image ships (Dockerfile copies
   # deploy/keycloak/realm-template.json here; LLD §12.2). Without it the code

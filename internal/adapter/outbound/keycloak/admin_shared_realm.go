@@ -76,6 +76,29 @@ func WebClientConfigFromEnv() (WebClientConfig, error) {
 		env("WEB_APP_BASE_URL", "https://app.bcbpsolutions.com"), os.Getenv("WEB_APP_EXTRA_BASE_URLS"))
 }
 
+// PlatformWebClientConfigFromEnv reads the operator console's public OIDC
+// client for the platform realm (LLD §12.3): PLATFORM_WEB_CLIENT_ID (default
+// platform-web), PLATFORM_WEB_BASE_URL — the operator console's bare https
+// origin — and the optional comma-separated PLATFORM_WEB_EXTRA_BASE_URLS.
+// PLATFORM_WEB_BASE_URL unset returns the zero value: no operator client is
+// created (the origin is per environment and is never defaulted, because a
+// guessed redirect URI on an operator client is a login-redirect hole).
+func PlatformWebClientConfigFromEnv() (WebClientConfig, error) {
+	base := os.Getenv("PLATFORM_WEB_BASE_URL")
+	if strings.TrimSpace(base) == "" {
+		return WebClientConfig{}, nil
+	}
+	id := os.Getenv("PLATFORM_WEB_CLIENT_ID")
+	if id == "" {
+		id = DefaultPlatformWebClientID
+	}
+	return NewWebClientConfig(id, base, os.Getenv("PLATFORM_WEB_EXTRA_BASE_URLS"))
+}
+
+// DefaultPlatformWebClientID is the operator console's client id: the
+// platform realm's counterpart of tender-web.
+const DefaultPlatformWebClientID = "platform-web"
+
 func (w WebClientConfig) configured() bool { return w.ClientID != "" && len(w.BaseURLs) > 0 }
 
 // apply sets c's redirect URIs, web origins and post-logout redirect URIs
@@ -94,6 +117,34 @@ func (w WebClientConfig) apply(c *gocloak.Client) {
 	}
 	attrs["post.logout.redirect.uris"] = strings.Join(redirects, "##")
 	c.Attributes = attrs
+}
+
+// operatorClient is the operator console's public client: Auth Code + PKCE
+// S256 only, with EXACT redirect URIs (<origin>/auth/callback) and
+// post-logout URIs (<origin>/) per the frontend SDK's contract — not the
+// tenant client's "<base>/*" — and each origin as the only web origin.
+func (w WebClientConfig) operatorClient() gocloak.Client {
+	redirects := make([]string, 0, len(w.BaseURLs))
+	logouts := make([]string, 0, len(w.BaseURLs))
+	for _, b := range w.BaseURLs {
+		redirects = append(redirects, b+"/auth/callback")
+		logouts = append(logouts, b+"/")
+	}
+	return gocloak.Client{
+		ClientID:                  new(w.ClientID),
+		Protocol:                  new("openid-connect"),
+		PublicClient:              new(true),
+		StandardFlowEnabled:       new(true),
+		ImplicitFlowEnabled:       new(false),
+		DirectAccessGrantsEnabled: new(false),
+		ServiceAccountsEnabled:    new(false),
+		RedirectURIs:              redirects,
+		WebOrigins:                slices.Clone(w.BaseURLs),
+		Attributes: map[string]string{
+			"pkce.code.challenge.method": "S256",
+			"post.logout.redirect.uris":  strings.Join(logouts, "##"),
+		},
+	}
 }
 
 // ── Shared trial realm: create-or-converge (LLD §8.1, §12.2) ────────────

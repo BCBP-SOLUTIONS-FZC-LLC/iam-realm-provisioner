@@ -6,6 +6,10 @@ This service has never been deployed to any environment — there is no released
 
 ## [Unreleased]
 
+### Added (2026-12-04 — platform realm: the operator console's `platform-web` client)
+
+- **`EnsurePlatformRealm` converges a public OIDC client for the operator console** (LLD rev 1.61, RP-D36), answering the frontend SDK's operator-workspace handoff (IAM item 3). `platform-web` (`PLATFORM_WEB_CLIENT_ID`): standard flow only, PKCE S256, exact redirect `<origin>/auth/callback`, post-logout `<origin>/`, web origin `<origin>` from `PLATFORM_WEB_BASE_URL` / `PLATFORM_WEB_EXTRA_BASE_URLS`, plus the access-token audience mapper and the ID-token-only name/email mappers. `PLATFORM_WEB_BASE_URL` is never defaulted: unset creates no client and behaviour is unchanged. A changed origin replaces the old URIs. Helm values, `.env-example`, README and `.claude/*` updated.
+
 ### Fixed (2026-12-04 — one MFA-required role set; `tender_admin` no longer loses `requires-mfa` on an unrelated revoke)
 
 - **The MFA-required rule is now one set in `domain`** (`MFARequiringTenantRole`: `tenant_owner`, `tenant_admin`, `tender_admin`; `MFARequiringDeptLevel`: `reviewer`, `approver`; LLD rev 1.60, RP-D35), read by the consumer's grant and revoke paths, the adapter's pre-revoke I-8 check and `mfa-role-backfill`. It had drifted: `TenantRoleGranted` for any role assigned `requires-mfa`, but the pre-revoke check did not count `tender_admin`, so a user whose only MFA-requiring role was `tender_admin` could silently lose the requirement when an unrelated `TenantRoleRevoked` arrived. A grant or revoke for a role outside the set is now acknowledged without effect (and without an I-8 call on a revoke). **Not yet confirmed by Product** (option B of the MFA-scope note); the IAM HLD §6.5 / G-7 still describe approver and owner/admin only.

@@ -4,7 +4,7 @@ The Realm Provisioner Service — the **single writer to the Keycloak Admin API*
 
 **Repository:** `github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner`
 **Module:** Go 1.27.4 · private module · deployed as three binaries from one image (`cmd/server`, `cmd/reconciler`, `cmd/migrate`)
-**Design:** Refines the IAM HLD (`IAM HLD v1.42`, §5.2); LLD **v1.60 Approved** (`docs/lld/iam-lld-realm-provisioner-service.md`)
+**Design:** Refines the IAM HLD (`IAM HLD v1.42`, §5.2); LLD **v1.61 Approved** (`docs/lld/iam-lld-realm-provisioner-service.md`)
 
 ---
 
@@ -168,7 +168,7 @@ iam-realm-provisioner/
 │   ├── asyncapi.yaml                  # AsyncAPI 3.0 — iam-tenant-events (9 published) + 3 inbound SQS channels + 3 downstream Commercial consumer queue references (CD-26)
 │   └── embed.go                       # //go:embed asyncapi.yaml — served from the compiled binary, no source tree in the image
 ├── deploy/                            # Helm chart, AWS IAM policy, OpenBao policy, Prometheus alerts, Keycloak realm template
-├── docs/lld/                          # LLD v1.60
+├── docs/lld/                          # LLD v1.61
 ├── docs/observability/                # Observability Standard implementation, generated metric registry, metric migration history, per-alert runbooks
 ├── docs/runbook.md                    # Operator procedures for the headline incident scenarios (§24)
 ├── docs/runbook-schema-registry.md    # Schema-governance operator runbook (shared iam-tenant-events registry)
@@ -684,6 +684,7 @@ Coverage is measured over `./cmd/...`, `./internal/...`, `./pkg/...` (`COVER_PKG
 | `SMTP_USER` / `SMTP_PASSWORD` | — | — | Relay credentials, set together. `SMTP_PASSWORD` comes from the Secret (`envFromSecretOptional`, synced from OpenBao), never the chart |
 | `KEYCLOAK_LOGIN_THEME` / `KEYCLOAK_EMAIL_THEME` | — | — | Tenant realms' login and email theme names; empty = Keycloak default |
 | `PLATFORM_REALM_NAME` | `platform` | `""` | Operator platform realm name. When set, bootstraps the realm at startup (CD-52 item 2, LLD §12.3); unset (default) skips bootstrap. |
+| `PLATFORM_WEB_BASE_URL` / `PLATFORM_WEB_EXTRA_BASE_URLS` / `PLATFORM_WEB_CLIENT_ID` | — / — / `platform-web` | `""` / `""` / `platform-web` | Operator console's public client in the platform realm (LLD §12.3, RP-D36): bare https origin(s) (exact `<origin>/auth/callback` redirect, `<origin>/` post-logout), PKCE S256. Base URL unset = no client created; never defaulted. Client id must equal the frontend SDK's `auth.operatorClientId`. |
 | `REALM_TEMPLATE_VERSION` | `v1` | `v1` | Active dedicated-realm template version |
 | `BAO_ADDR` | `http://localhost:8210` | — | OpenBao address — Kubernetes auth (pod ServiceAccount token) |
 | `BAO_AUTH_ROLE` / `BAO_KV_MOUNT` / `BAO_IDP_PATH_PREFIX` / `BAO_KEYCLOAK_ADMIN_PATH` | `iam-realm-provisioner` / `secret` / `iam/realm-provisioner/idp` / `iam/realm-provisioner/keycloak-admin` | same | OpenBao path/mount wiring |

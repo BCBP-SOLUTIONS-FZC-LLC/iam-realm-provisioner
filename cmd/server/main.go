@@ -288,6 +288,12 @@ func main() {
 	if err != nil {
 		panic(fmt.Sprintf("web client config: %v", err))
 	}
+	// The operator console's client in the platform realm (LLD §12.3).
+	// PLATFORM_WEB_BASE_URL unset = none is created.
+	platformWeb, err := keycloakadapter.PlatformWebClientConfigFromEnv()
+	if err != nil {
+		panic(fmt.Sprintf("platform web client config: %v", err))
+	}
 	// SMTP relay and themes for every realm (HLD G-5). Unset = unmanaged:
 	// in AWS, SMTP_* (SES) is set at deploy time; until then Keycloak sends
 	// no email (verify, invitation, password reset, conversion welcome).
@@ -306,6 +312,7 @@ func main() {
 		RateLimitRPS:   envInt("KEYCLOAK_RATE_LIMIT_RPS", 20),
 		Timeout:        envDuration("KEYCLOAK_TIMEOUT_MS", 8*time.Second),
 		Web:            webClient,
+		PlatformWeb:    platformWeb,
 		Realm:          realmCfg,
 		SharedRealm:    envOr("SHARED_TRIAL_REALM", "trial"),
 	}, log)
