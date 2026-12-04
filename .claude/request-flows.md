@@ -74,6 +74,7 @@ POST /tenants/provision-trial {tenant_id, tenant_name, tenant_slug, admin_email,
            existing.tenant_id == tenant_id -> resume with existing.id (idempotent success, no failure)
            else / lookup fails             -> failIdempotency, return the ORIGINAL 409 unchanged
     -> any other failure -> failIdempotency, return err
+  Keycloak.AssignRequiresMFA(sharedRealm, kcUserID)   -- owner holds requires-mfa from creation (LLD rev 1.58, RP-D33, A4); assign-if-absent; fail -> failIdempotency, return err (no realm teardown)
   mintPlatformAutomation(key, tenant_id, "trial", "platform-automation-"+tenant_id)   -- §2.5, RP-17
     -> fail -> failIdempotency, return err (nothing else to tear down)
   RunInTx:
@@ -102,6 +103,7 @@ POST /tenants/provision-direct {..., billing_subscription_id, terms_acceptance} 
          existing.tenant_id == tenant_id -> resume in place (realm/OIDC clients from this same attempt kept, no teardown)
          else / lookup fails             -> bestEffortDeleteRealm, failIdempotency, return the ORIGINAL 409 unchanged
     -- any other failure -> bestEffortDeleteRealm, failIdempotency, return err
+  Keycloak.AssignRequiresMFA(realmName, kcUserID)   -- rev 1.58, RP-D33; fail -> bestEffortDeleteRealm(realmName), failIdempotency, return err
   mintPlatformAutomation(key, tenant_id, realmName, "platform-automation")   -- §2.5, RP-17
     -- fail -> bestEffortDeleteRealm(realmName), failIdempotency, return err
   RunInTx:
@@ -283,7 +285,7 @@ POST /tenants/:id/users/:keycloak_user_id/mfa-reset
 ```
 
 `membership-realm-q` consumer → `MfaService.SyncRequiresMfa(tenant_id, user_id, grant bool)` — a **reconcile**, not an apply-a-delta, so redelivery/out-of-order messages converge automatically:
-- **Grant** (`DepartmentMembershipGranted`/`DepartmentMembershipLevelChanged` at reviewer/approver level, `TenantRoleGranted`): `AssignRequiresMFA` — assign-if-absent, unconditional.
+- **Grant** (`DepartmentMembershipGranted`/`DepartmentMembershipLevelChanged` at reviewer/approver level, `TenantRoleGranted`): `AssignRequiresMFA` — assign-if-absent, unconditional. The owner already holds the role from RP-1/RP-2 (RP-D33), so the owner's `TenantRoleGranted` is a no-op.
 - **Revoke** (`TenantRoleRevoked` **only**): first calls `OrgMembershipClient.HasResidualMFARequirement(tenant_id, user_id)` — O&M's I-8-backed check for whether the user still holds some *other* MFA-requiring role/level, since this service holds no membership state of its own. Only if that returns `false` does it call `RevokeRequiresMFA` (revoke-if-present).
 
 ## RP-10: Reactivate

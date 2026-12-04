@@ -35,6 +35,10 @@ func (k *signupKeycloak) CreateTrialUser(context.Context, port.CreateUserRequest
 	return k.owner, nil
 }
 
+// AssignRequiresMFA: RP-1 assigns the owner's requires-mfa role right after
+// creating it (A4).
+func (k *signupKeycloak) AssignRequiresMFA(context.Context, string, uuid.UUID) error { return nil }
+
 func (k *signupKeycloak) CreateServiceAccountClient(context.Context, string, string, string) (uuid.UUID, bool, error) {
 	return uuid.New(), true, nil
 }

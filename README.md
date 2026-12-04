@@ -4,7 +4,7 @@ The Realm Provisioner Service — the **single writer to the Keycloak Admin API*
 
 **Repository:** `github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner`
 **Module:** Go 1.27.4 · private module · deployed as three binaries from one image (`cmd/server`, `cmd/reconciler`, `cmd/migrate`)
-**Design:** Refines the IAM HLD (`IAM HLD v1.42`, §5.2); LLD **v1.57 Approved** (`docs/lld/iam-lld-realm-provisioner-service.md`)
+**Design:** Refines the IAM HLD (`IAM HLD v1.42`, §5.2); LLD **v1.58 Approved** (`docs/lld/iam-lld-realm-provisioner-service.md`)
 
 ---
 
@@ -52,8 +52,8 @@ Every mutating endpoint below marked "required" enforces `RequireIdempotencyKey`
 
 | # | Method & Path | Idempotency-Key | Purpose |
 |---|---|---|---|
-| RP-1 | `POST /tenants/provision-trial` | required | Create a trial user in the shared `trial` realm, stamp `tenant_id`, trigger `VERIFY_EMAIL`. `plan` ∈ `starter`\|`pro`\|`enterprise`. Requires `terms_acceptance` (see §3 below). Emits `TenantIdentityProvisioned`. |
-| RP-2 | `POST /tenants/provision-direct` | required | Provision a **dedicated** realm straight away: create realm from template, register OIDC clients, create admin user. Requires `terms_acceptance`. Emits `TenantIdentityProvisioned` + `TenantRealmReady` + `DirectPaidSignup` + `TenantConverted{direct_signup:true}`. |
+| RP-1 | `POST /tenants/provision-trial` | required | Create a trial user in the shared `trial` realm, stamp `tenant_id`, trigger `VERIFY_EMAIL`, assign the owner `requires-mfa` (rev 1.58). `plan` ∈ `starter`\|`pro`\|`enterprise`. Requires `terms_acceptance` (see §3 below). Emits `TenantIdentityProvisioned`. |
+| RP-2 | `POST /tenants/provision-direct` | required | Provision a **dedicated** realm straight away: create realm from template, register OIDC clients, create admin user (assigned `requires-mfa`, rev 1.58). Requires `terms_acceptance`. Emits `TenantIdentityProvisioned` + `TenantRealmReady` + `DirectPaidSignup` + `TenantConverted{direct_signup:true}`. |
 | RP-3 | `POST /tenants/:id/convert` | required | Trial → dedicated conversion: create dedicated realm, migrate every trial user (`sub`-preserving; credentials cannot move, so each user gets `UPDATE_PASSWORD` + MFA re-enrollment and an emailed set-up link, G-2), signing only this tenant's users out of the shared realm (G-3). Emits `TenantRealmReady` + `TenantConverted{direct_signup:false}`. |
 | RP-4 | `POST /tenants/:id/revert-conversion` | required | Undo Convert within the 7-day reversal window: migrate users back, tear down the dedicated realm, and re-mint the tenant's `platform-automation` client back in the shared realm (§2.5 — the dedicated realm's client died with the realm). `409 revert_window_expired` past the window. Emits `TrialReactivated`. Runs detached from the request like RP-3 (`409 operation_in_progress` → retry with the same key). **Billing only** (`commercial-system`, on fraud/chargeback dispute, CD-10); `iam-system` gets `403` (RP-D31). |
 | RP-5 | `POST /tenants/:id/users` | required | Create an invited user in the tenant's current realm with `required_actions` applied verbatim. No local persistence. |
@@ -168,7 +168,7 @@ iam-realm-provisioner/
 │   ├── asyncapi.yaml                  # AsyncAPI 3.0 — iam-tenant-events (9 published) + 3 inbound SQS channels + 3 downstream Commercial consumer queue references (CD-26)
 │   └── embed.go                       # //go:embed asyncapi.yaml — served from the compiled binary, no source tree in the image
 ├── deploy/                            # Helm chart, AWS IAM policy, OpenBao policy, Prometheus alerts, Keycloak realm template
-├── docs/lld/                          # LLD v1.57
+├── docs/lld/                          # LLD v1.58
 ├── docs/observability/                # Observability Standard implementation, generated metric registry, metric migration history, per-alert runbooks
 ├── docs/runbook.md                    # Operator procedures for the headline incident scenarios (§24)
 ├── docs/runbook-schema-registry.md    # Schema-governance operator runbook (shared iam-tenant-events registry)

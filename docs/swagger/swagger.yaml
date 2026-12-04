@@ -1153,9 +1153,10 @@ paths:
       consumes:
       - application/json
       description: Creates a dedicated realm for a direct-paid tenant using least-loaded
-        shard placement. Keycloak-effect-first. Idempotent on Idempotency-Key reuse.
-        Requires terms_acceptance, recorded for Audit Log as legal.terms.accepted
-        exactly as in RP-1.
+        shard placement. Keycloak-effect-first. The admin/owner is assigned the requires-mfa
+        realm role right after creation (a failure tears the new realm down and fails
+        the call). Idempotent on Idempotency-Key reuse. Requires terms_acceptance,
+        recorded for Audit Log as legal.terms.accepted exactly as in RP-1.
       parameters:
       - description: Direct provisioning payload
         in: body
@@ -1199,11 +1200,13 @@ paths:
       - application/json
       description: 'Creates a shared trial realm for a new tenant and seeds the admin
         user. Keycloak-effect-first: realm is created in Keycloak before the local
-        row is committed. Idempotent on Idempotency-Key reuse: replays the stored
-        result without re-provisioning. Requires terms_acceptance (the owner''s terms-of-service
-        acceptance): recorded for Audit Log as legal.terms.accepted in the same transaction
-        (one record per tenant, owner and version), never put on an event. accepted_at
-        must lie within [now-24h, now+10m].'
+        row is committed. The owner is assigned the requires-mfa realm role right
+        after creation, so the first sign-in enrolls TOTP (a failure fails the call
+        and the key is reclaimable). Idempotent on Idempotency-Key reuse: replays
+        the stored result without re-provisioning. Requires terms_acceptance (the
+        owner''s terms-of-service acceptance): recorded for Audit Log as legal.terms.accepted
+        in the same transaction (one record per tenant, owner and version), never
+        put on an event. accepted_at must lie within [now-24h, now+10m].'
       parameters:
       - description: Trial provisioning payload
         in: body

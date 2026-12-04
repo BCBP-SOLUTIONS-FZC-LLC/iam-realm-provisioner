@@ -35,6 +35,7 @@ type serviceDeps struct {
 
 func newServiceDeps() *serviceDeps {
 	keycloak := &fakeKeycloakAdmin{
+		AssignRequiresMFAFn: func(ctx context.Context, realmName string, userID uuid.UUID) error { return nil },
 		CreateServiceAccountClientFn: func(ctx context.Context, realmName, clientID, jwksURL string) (uuid.UUID, bool, error) {
 			return uuid.New(), true, nil
 		},
