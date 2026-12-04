@@ -627,7 +627,9 @@ migrations:
 # orphaned-signup-reap job calls Token Service TS-7, which admits only this
 # chart's ServiceAccount principal (Token Service authorizationPolicy
 # .revokeCallerPrincipals) — a pod outside the mesh has no principal and is
-# denied. On: a native sidecar (sidecar.istio.io/nativeSidecar; Istio >= 1.20
+# denied. mfa-role-backfill and subscription-lapse call Org & Membership
+# (I-8, I-16), which admits callers by mesh identity, so they need it too.
+# On: a native sidecar (sidecar.istio.io/nativeSidecar; Istio >= 1.20
 # on Kubernetes >= 1.29), which ends with the main container so the Job
 # completes. Mirrors iam-token-service's cronjobs.istioInject.
 cronjobMesh:

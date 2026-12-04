@@ -6,6 +6,10 @@ This service has never been deployed to any environment — there is no released
 
 ## [Unreleased]
 
+### Changed (2026-12-04 — runbook: `mfa-role-backfill` needs `cronjobMesh.istioInject`)
+
+- **`docs/runbook.md` and `deploy/helm/values.yaml` comment:** CronJob pods run without an Istio sidecar by default (`cronjobMesh.istioInject: false`), so their calls to O&M's I-8 (`mfa-role-backfill`) and I-16 (`subscription-lapse`) arrive without a mesh identity and are denied. The backfill procedure now lists `cronjobMesh.istioInject: true` as a prerequisite. Docs/comment only; no behaviour change.
+
 ### Added (2026-12-04 — `mfa-role-backfill`: existing owners get `requires-mfa`)
 
 - **New on-demand reconciler job `mfa-role-backfill`** (LLD rev 1.59, RP-D34). RP-1/RP-2 now assign `requires-mfa` at creation, but owners created before that depend on O&M's `TenantRoleGranted`, and one that was late or dead-lettered has no role. The job lists every live realm (shared and dedicated), asks O&M's I-8 whether each user holds an MFA-requiring role or department level, and assigns the role where it is missing. Additive only (never revokes) and idempotent. `MFA_BACKFILL_DRY_RUN=true` logs what it would assign and writes nothing; an unparseable value stops the job. A user O&M cannot answer for is counted as failed and retried, never assumed to need nothing. Needs `ORG_MEMBERSHIP_BASE_URL`. New `TenantRealmRepository.ListLiveRealms` (shared + dedicated, keyset-paged).
