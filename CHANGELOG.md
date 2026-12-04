@@ -6,6 +6,10 @@ This service has never been deployed to any environment — there is no released
 
 ## [Unreleased]
 
+### Fixed (2026-12-04 — one MFA-required role set; `tender_admin` no longer loses `requires-mfa` on an unrelated revoke)
+
+- **The MFA-required rule is now one set in `domain`** (`MFARequiringTenantRole`: `tenant_owner`, `tenant_admin`, `tender_admin`; `MFARequiringDeptLevel`: `reviewer`, `approver`; LLD rev 1.60, RP-D35), read by the consumer's grant and revoke paths, the adapter's pre-revoke I-8 check and `mfa-role-backfill`. It had drifted: `TenantRoleGranted` for any role assigned `requires-mfa`, but the pre-revoke check did not count `tender_admin`, so a user whose only MFA-requiring role was `tender_admin` could silently lose the requirement when an unrelated `TenantRoleRevoked` arrived. A grant or revoke for a role outside the set is now acknowledged without effect (and without an I-8 call on a revoke). **Not yet confirmed by Product** (option B of the MFA-scope note); the IAM HLD §6.5 / G-7 still describe approver and owner/admin only.
+
 ### Changed (2026-12-04 — runbook: `mfa-role-backfill` needs `cronjobMesh.istioInject`)
 
 - **`docs/runbook.md` and `deploy/helm/values.yaml` comment:** CronJob pods run without an Istio sidecar by default (`cronjobMesh.istioInject: false`), so their calls to O&M's I-8 (`mfa-role-backfill`) and I-16 (`subscription-lapse`) arrive without a mesh identity and are denied. The backfill procedure now lists `cronjobMesh.istioInject: true` as a prerequisite. Docs/comment only; no behaviour change.

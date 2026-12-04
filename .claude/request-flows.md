@@ -285,7 +285,7 @@ POST /tenants/:id/users/:keycloak_user_id/mfa-reset
 ```
 
 `membership-realm-q` consumer → `MfaService.SyncRequiresMfa(tenant_id, user_id, grant bool)` — a **reconcile**, not an apply-a-delta, so redelivery/out-of-order messages converge automatically:
-- **Grant** (`DepartmentMembershipGranted`/`DepartmentMembershipLevelChanged` at reviewer/approver level, `TenantRoleGranted`): `AssignRequiresMFA` — assign-if-absent, unconditional. The owner already holds the role from RP-1/RP-2 (RP-D33), so the owner's `TenantRoleGranted` is a no-op.
+- **Grant** (`DepartmentMembershipGranted`/`DepartmentMembershipLevelChanged` at reviewer/approver level, `TenantRoleGranted` for `tenant_owner`/`tenant_admin`/`tender_admin`): `AssignRequiresMFA` — assign-if-absent, unconditional. Which roles and levels count is one set, `domain.MFARequiringTenantRole`/`MFARequiringDeptLevel` (RP-D35), shared by this path, the revoke check and `mfa-role-backfill`; a role outside it is acked and changes nothing. The owner already holds the role from RP-1/RP-2 (RP-D33), so the owner's `TenantRoleGranted` is a no-op.
 - **Revoke** (`TenantRoleRevoked` **only**): first calls `OrgMembershipClient.HasResidualMFARequirement(tenant_id, user_id)` — O&M's I-8-backed check for whether the user still holds some *other* MFA-requiring role/level, since this service holds no membership state of its own. Only if that returns `false` does it call `RevokeRequiresMFA` (revoke-if-present).
 
 ## RP-10: Reactivate

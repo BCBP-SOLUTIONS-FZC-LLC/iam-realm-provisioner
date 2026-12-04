@@ -3,12 +3,16 @@ package jobs
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/adapter/outbound/orgmembership"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/core/domain"
 )
 
@@ -182,4 +186,49 @@ func TestMfaRoleBackfill_NoOrgMembership_Errors(t *testing.T) {
 	jctx, _, _, _, _, _ := newTestContext()
 	_, err := MfaRoleBackfill(context.Background(), jctx)
 	require.Error(t, err)
+}
+
+// The backfill reads the same MFA-required set as the consumer and the
+// revoke check (RP-D35), through the real O&M adapter: owner, admin,
+// tender_admin, reviewer and approver are assigned; a plain member is not.
+func TestMfaRoleBackfill_UsesTheSharedRoleSet_ThroughTheRealOrgMembershipClient(t *testing.T) {
+	roleOf := map[uuid.UUID]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, err := uuid.Parse(r.URL.Path[len("/api/v1/internal/users/") : len("/api/v1/internal/users/")+36])
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		body := roleOf[id]
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	w := newBackfillWorld()
+	w.jctx.OrgMembership = orgmembership.New(srv.URL, 5*time.Second, &mockLogger{})
+	want := map[string]bool{}
+	var users []uuid.UUID
+	for name, body := range map[string]string{
+		"owner":        `{"roles":["member","tenant_owner"],"departments":[]}`,
+		"admin":        `{"roles":["member","tenant_admin"],"departments":[]}`,
+		"tender_admin": `{"roles":["member","tender_admin"],"departments":[]}`,
+		"reviewer":     `{"roles":["member"],"departments":[{"role_level":"reviewer"}]}`,
+		"approver":     `{"roles":["member"],"departments":[{"role_level":"approver"}]}`,
+		"member":       `{"roles":["member"],"departments":[{"role_level":"preparator"}]}`,
+	} {
+		id := uuid.New()
+		roleOf[id] = body
+		users = append(users, id)
+		want[id.String()] = name != "member"
+	}
+	w.tenant("tenant-acme", domain.RealmStrategyDedicated, users...)
+
+	res, err := MfaRoleBackfill(context.Background(), w.jctx)
+	require.NoError(t, err)
+	assert.Equal(t, Result{Attempted: 6, Succeeded: 5, Skipped: 1}, res)
+	for _, id := range w.assigned {
+		assert.True(t, want[id.String()], "a plain member must not be assigned")
+	}
+	assert.Len(t, w.assigned, 5)
 }

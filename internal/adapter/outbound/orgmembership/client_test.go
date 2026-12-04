@@ -50,7 +50,7 @@ func TestHasResidualMFARequirement_RequestShapeAndHeaders(t *testing.T) {
 }
 
 func TestHasResidualMFARequirement_TrueOnMFARequiringRole(t *testing.T) {
-	for _, role := range []string{"tenant_owner", "tenant_admin"} {
+	for _, role := range []string{"tenant_owner", "tenant_admin", "tender_admin"} {
 		t.Run(role, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusOK)
