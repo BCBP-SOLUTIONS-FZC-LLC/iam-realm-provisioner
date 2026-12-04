@@ -503,6 +503,60 @@ func TestTenantRealmRepository(t *testing.T) {
 		}
 	})
 
+	t.Run("ListLiveRealms_SharedAndDedicated_FiltersAndKeysetPages", func(t *testing.T) {
+		t.Parallel()
+		insert := func(strategy, status string, deleted bool) uuid.UUID {
+			id := uuid.New()
+			var deletedAt any
+			if deleted {
+				deletedAt = time.Now().UTC()
+			}
+			name, shard := "tenant-livea-"+id.String()[:8], any("shard-1")
+			if strategy == "shared" {
+				name, shard = "trial", nil // chk_shared_is_trial
+			}
+			_, err := rawPool.Exec(ctx, `
+				INSERT INTO tenant_realms (tenant_id, realm_name, strategy, keycloak_shard, status, deleted_at)
+				VALUES ($1, $2, $3, $4, $5, $6)`, id, name, strategy, shard, status, deletedAt)
+			require.NoError(t, err)
+			return id
+		}
+		live := []uuid.UUID{
+			insert("shared", "active", false), insert("shared", "suspended", false),
+			insert("dedicated", "active", false), insert("dedicated", "disabled", false),
+		}
+		notLive := []uuid.UUID{
+			insert("shared", "provisioning", false), insert("shared", "active", true),
+			insert("dedicated", "exported", false), insert("dedicated", "deleted", true),
+		}
+
+		var got []uuid.UUID
+		strategies := map[domain.RealmStrategy]bool{domain.RealmStrategyShared: false, domain.RealmStrategyDedicated: false}
+		after := uuid.Nil
+		for {
+			page, err := sysRepo.ListLiveRealms(ctx, after, 2)
+			require.NoError(t, err)
+			for _, r := range page {
+				if after != uuid.Nil {
+					require.Greater(t, r.TenantID.String(), after.String(), "keyset: strictly after the previous page")
+				}
+				after = r.TenantID
+				got = append(got, r.TenantID)
+				strategies[r.Strategy] = true
+			}
+			if len(page) < 2 {
+				break
+			}
+		}
+		for _, id := range live {
+			assert.Contains(t, got, id)
+		}
+		for _, id := range notLive {
+			assert.NotContains(t, got, id)
+		}
+		assert.True(t, strategies[domain.RealmStrategyShared] && strategies[domain.RealmStrategyDedicated], "both strategies are listed")
+	})
+
 	t.Run("ListSuspendedPastRetention_FiltersOrdersAndLimits", func(t *testing.T) {
 		t.Parallel()
 		now := time.Now().UTC()

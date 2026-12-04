@@ -49,6 +49,11 @@ type TenantRealmRepository interface {
 	// afterTenantID (uuid.Nil = from the start), limited to limit rows —
 	// the realm-converge job's keyset-paged sweep. BYPASSRLS pool only.
 	ListLiveDedicatedRealms(ctx context.Context, afterTenantID uuid.UUID, limit int) ([]*domain.TenantRealm, error)
+	// ListLiveRealms is ListLiveDedicatedRealms for every strategy: shared
+	// and dedicated rows that exist in Keycloak (status active, disabled or
+	// suspended), ordered by tenant_id, keyset-paged by afterTenantID. The
+	// mfa-role-backfill job's sweep. BYPASSRLS pool only.
+	ListLiveRealms(ctx context.Context, afterTenantID uuid.UUID, limit int) ([]*domain.TenantRealm, error)
 	// IsTombstoned reports whether tenantID's tenant_realms row exists but
 	// is soft-deleted (deleted_at set — trial-hard-delete, orphaned-signup-
 	// reap, offboarding). FindByTenantID hides such a row, so this is how a

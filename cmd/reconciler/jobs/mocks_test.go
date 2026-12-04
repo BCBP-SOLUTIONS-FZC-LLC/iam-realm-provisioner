@@ -196,6 +196,7 @@ type mockTenantRealmRepository struct {
 	CountsByShardFn              func(ctx context.Context) (map[string]int, error)
 	IsTombstonedFn               func(ctx context.Context, tenantID uuid.UUID) (bool, error)
 	ListLiveDedicatedRealmsFn    func(ctx context.Context, afterTenantID uuid.UUID, limit int) ([]*domain.TenantRealm, error)
+	ListLiveRealmsFn             func(ctx context.Context, afterTenantID uuid.UUID, limit int) ([]*domain.TenantRealm, error)
 }
 
 var _ port.TenantRealmRepository = (*mockTenantRealmRepository)(nil)
@@ -217,6 +218,10 @@ func (m *mockTenantRealmRepository) ListExpiredTrials(ctx context.Context, limit
 }
 func (m *mockTenantRealmRepository) ListLiveDedicatedRealms(ctx context.Context, afterTenantID uuid.UUID, limit int) ([]*domain.TenantRealm, error) {
 	return m.ListLiveDedicatedRealmsFn(ctx, afterTenantID, limit)
+}
+
+func (m *mockTenantRealmRepository) ListLiveRealms(ctx context.Context, afterTenantID uuid.UUID, limit int) ([]*domain.TenantRealm, error) {
+	return m.ListLiveRealmsFn(ctx, afterTenantID, limit)
 }
 
 func (m *mockTenantRealmRepository) ListSuspendedPastRetention(ctx context.Context, retentionDays, limit int) ([]*domain.TenantRealm, error) {

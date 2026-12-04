@@ -6,6 +6,11 @@ This service has never been deployed to any environment — there is no released
 
 ## [Unreleased]
 
+### Added (2026-12-04 — `mfa-role-backfill`: existing owners get `requires-mfa`)
+
+- **New on-demand reconciler job `mfa-role-backfill`** (LLD rev 1.59, RP-D34). RP-1/RP-2 now assign `requires-mfa` at creation, but owners created before that depend on O&M's `TenantRoleGranted`, and one that was late or dead-lettered has no role. The job lists every live realm (shared and dedicated), asks O&M's I-8 whether each user holds an MFA-requiring role or department level, and assigns the role where it is missing. Additive only (never revokes) and idempotent. `MFA_BACKFILL_DRY_RUN=true` logs what it would assign and writes nothing; an unparseable value stops the job. A user O&M cannot answer for is counted as failed and retried, never assumed to need nothing. Needs `ORG_MEMBERSHIP_BASE_URL`. New `TenantRealmRepository.ListLiveRealms` (shared + dedicated, keyset-paged).
+- **Helm:** `cronjobs.mfaRoleBackfill`, off by default and created suspended when enabled (`suspend` is now a supported CronJob key), run by hand with `kubectl create job --from=cronjob/…`. Procedure in `docs/runbook.md`.
+
 ### Fixed (2026-12-04 — A4: the owner enrolls MFA at the first sign-in)
 
 - **RP-1 and RP-2 assign `requires-mfa` to the owner right after creating it** (LLD rev 1.58, RP-D33; `AssignRequiresMFA`, assign-if-absent, before the platform-automation mint and the local commit). Before, the role arrived only when O&M's I-1 `TenantRoleGranted` reached `membership-realm-q`, so the owner's first sign-in could go through without MFA, and an event that ended in the DLQ would leave the owner without it for good. A failure here fails the idempotency key like any other Keycloak-effect step (RP-2 also tears down the new realm), and a replay re-applies the role. The consumer path (`SyncRequiresMfa`) stays for later grants and revokes. Not covered: users RP-3 migrates into a dedicated realm.

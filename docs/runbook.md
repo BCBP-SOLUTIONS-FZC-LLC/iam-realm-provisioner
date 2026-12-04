@@ -133,9 +133,9 @@ Not a numbered LLD headline item, but a common operational need given the outbox
 
 ---
 
-## 8. Reconciler job health (RP-C1..RP-C4 + retention jobs)
+## 8. Reconciler job health (RP-C1..RP-C4, retention jobs, mfa-role-backfill)
 
-Nine jobs run via `cmd/reconciler --job=<name>`, each as its own K8s CronJob:
+Nine scheduled jobs and one on-demand job (`mfa-role-backfill`, a suspended-by-default CronJob) run via `cmd/reconciler --job=<name>`, each as its own K8s CronJob:
 
 | Job | LLD ref | Purpose | Health signal |
 |---|---|---|---|
@@ -148,8 +148,11 @@ Nine jobs run via `cmd/reconciler --job=<name>`, each as its own K8s CronJob:
 | `processed-events-prune` | — | Deletes `processed_events` rows older than `PROCESSED_EVENTS_TTL_DAYS` (default 8) | Same as above, for `processed_events` |
 | `ledger-prune` | §15 | Deletes `provisioning_operations` past `PROVISIONING_OPERATIONS_TTL_DAYS` (30) and `rls_violation_log` past `RLS_VIOLATION_LOG_TTL_DAYS` (90) | K8s CronJob history |
 | `realm-converge` | RP-D25 (HLD G-5) | Converges every live dedicated realm: MFA browser flow, password reset, SMTP, themes, `tender-web` URIs | K8s CronJob history; `realm-converge: converge failed, retried next run` WARN per failing realm and the final `realm-converge complete … failed=N` log line |
+| `mfa-role-backfill` | RP-D34 (A4) | **On demand, not scheduled.** For every live realm (shared and dedicated) lists the tenant's users, asks O&M's I-8 whether each needs MFA, and assigns `requires-mfa` to those who do and lack it. Additive only (never revokes), idempotent. `MFA_BACKFILL_DRY_RUN=true` logs what it would assign and writes nothing | Pod logs: `mfa-role-backfill: requires-mfa assigned` per user and the final `mfa-role-backfill complete users_checked=… assigned=… failed=N` line. A failed user is logged `retried next run` and counted; re-run until `failed=0` |
 
-General health check for any job: K8s CronJob's `lastScheduleTime`/`lastSuccessfulTime` and pod logs. All jobs accept `RECONCILER_BATCH_LIMIT` (default 100) and `RECONCILER_TIMEOUT` (default 5m; `realm-converge` runs with 50m) — a job repeatedly timing out at the batch limit under a large backlog may need a temporarily larger `RECONCILER_BATCH_LIMIT` or more frequent scheduling, not a code change.
+**Running `mfa-role-backfill` once (after the A4 deploy, per environment).** It gives `requires-mfa` to owners and admins created before RP-1/RP-2 assigned it themselves; the role used to come only from O&M's `TenantRoleGranted`, so an owner whose event was late, lost or dead-lettered has no role and signs in without MFA. (1) Set `cronjobs.mfaRoleBackfill.enabled: true` in the release's values; the CronJob is created suspended and never fires on its own. (2) Dry run (the chart default is `MFA_BACKFILL_DRY_RUN: "true"`): `kubectl -n iam create job --from=cronjob/<release>-mfa-role-backfill mfa-backfill-dry`, read the logs, and check `assigned` is the number of users you expect. (3) Set `MFA_BACKFILL_DRY_RUN: "false"`, upgrade, and create a second Job from the same CronJob. (4) Repeat step 3 until the log shows `failed=0`, then set `enabled: false` again. It needs `ORG_MEMBERSHIP_BASE_URL` (it refuses to start without it) and sees O&M through I-8, so a user O&M cannot answer for is counted as failed and retried, never assumed to need nothing. Safe to re-run at any time.
+
+General health check for any scheduled job: K8s CronJob's `lastScheduleTime`/`lastSuccessfulTime` and pod logs (`mfa-role-backfill` has no schedule: read the pod logs of the Job you created). All jobs accept `RECONCILER_BATCH_LIMIT` (default 100) and `RECONCILER_TIMEOUT` (default 5m; `realm-converge` and `mfa-role-backfill` run with 50m) — a job repeatedly timing out at the batch limit under a large backlog may need a temporarily larger `RECONCILER_BATCH_LIMIT` or more frequent scheduling, not a code change.
 
 **Instrumentation note:** every reconciler job must *increment* its `*_deferred_total` counter on every defer, not merely register it at startup — otherwise the "deferred > 0 sustained" alert can never fire even when the job is genuinely stuck deferring the same rows repeatedly. Verify this behavior if a new deferred-style job is added.
 

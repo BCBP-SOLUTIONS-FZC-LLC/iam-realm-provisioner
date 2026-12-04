@@ -106,6 +106,20 @@ func TestRegistryNames(t *testing.T) {
 	assert.Contains(t, names, "outbox-prune")
 	assert.Contains(t, names, "orphaned-signup-reap")
 	assert.Contains(t, names, "realm-converge")
+	assert.Contains(t, names, "mfa-role-backfill")
+}
+
+func TestParseDryRun(t *testing.T) {
+	for raw, want := range map[string]bool{"": false, "true": true, "1": true, "false": false, "0": false} {
+		got, err := parseDryRun(raw)
+		require.NoError(t, err, raw)
+		assert.Equal(t, want, got, raw)
+	}
+	for _, raw := range []string{"ture", "yes", "dry"} {
+		got, err := parseDryRun(raw)
+		require.Error(t, err, "%q must stop the job rather than run for real", raw)
+		assert.False(t, got)
+	}
 }
 
 func TestEnvOr(t *testing.T) {

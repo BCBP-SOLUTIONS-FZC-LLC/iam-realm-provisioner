@@ -18,7 +18,7 @@ The service is organised in concentric Clean Architecture layers. Inner layers h
 graph TD
     subgraph cmd["Composition Roots  —  cmd/"]
         main["server/main.go\nwire pool + sysPool (GUCProvider = GUCSetFromContext, RLS-6)\nmigrations · outbox runner · 3 SQS consumers\nplatform realm bootstrap (EnsurePlatformRealm, CD-52 item 2, LLD §12.3)\nconverges: platform_operator + pci_owner_reviewer roles, realm-wide OTP, short sessions\ngraceful shutdown: SIGTERM → parallel drain (HTTP · consumers · in-flight RP-3), then outbox, then pools; terminationGracePeriodSeconds=75"]
-        reconciler["reconciler/main.go\nsingle binary, --job=<name> dispatch\n9 CronJobs: ledger-prune · trial-expiry · trial-hard-delete · orphaned-signup-reap\nsubscription-lapse · realm-config-reconcile · realm-converge\noutbox-prune · processed-events-prune"]
+        reconciler["reconciler/main.go\nsingle binary, --job=<name> dispatch\n9 scheduled CronJobs: ledger-prune · trial-expiry · trial-hard-delete · orphaned-signup-reap\nsubscription-lapse · realm-config-reconcile · realm-converge\noutbox-prune · processed-events-prune\n+ on-demand: mfa-role-backfill"]
     end
 
     subgraph adapters_in["Inbound Adapters  —  internal/adapter/inbound/"]
@@ -675,8 +675,8 @@ metric_status: proposed. Every series: {domain=iam, service=iam-realm-provisione
         db2["SlowQueryTracer — WARN log > SlowQueryThreshold"]
     end
 
-    subgraph cron["cmd/reconciler — 9 CronJobs"]
-        c1["trial-expiry · trial-hard-delete · orphaned-signup-reap · subscription-lapse\nrealm-config-reconcile · realm-converge · outbox-prune · processed-events-prune · ledger-prune\nmetrics pushed to the Pushgateway, grouped by cronjob"]
+    subgraph cron["cmd/reconciler — 9 scheduled CronJobs + on-demand mfa-role-backfill"]
+        c1["trial-expiry · trial-hard-delete · orphaned-signup-reap · subscription-lapse\nrealm-config-reconcile · realm-converge · outbox-prune · processed-events-prune · ledger-prune\n(on demand, suspended: mfa-role-backfill)\nmetrics pushed to the Pushgateway, grouped by cronjob"]
     end
 
     subgraph alerts["Alert routing (deploy/monitoring/app-alerts.yml)"]
@@ -836,7 +836,7 @@ The `touch_row()` `BEFORE UPDATE` trigger (attached only to these two tables) bu
 - **FAIL-1** — Dependency failures never leave partial *local* business state. A Keycloak failure aborts before `RunInTx` ever opens; a DB failure rolls back the outbox row with the business row. A partial *Keycloak* sequence (e.g. `Convert`'s multi-step realm build) is compensated via `DeleteRealmIfExists` (§9.3).
 - **FAIL-2** — Cache failures degrade latency only (an in-process token-cache miss costs one extra token-endpoint call, nothing more).
 - **FAIL-3** — Outbox delivery is at-least-once; consumer dedup makes it exactly-once at the consumer.
-- **FAIL-4** — All 9 CronJobs are safe to restart/re-run; they re-select only still-eligible rows.
+- **FAIL-4** — All 9 scheduled CronJobs (and the on-demand `mfa-role-backfill`) are safe to restart/re-run; they re-select only still-eligible rows.
 - **FAIL-5** — Missing tenant context fails closed (RLS-2) — the app pool with no GUC returns 0 rows rather than leaking.
 - **FAIL-6** — A cross-service dependency being down never corrupts local state and never affects any other service's hot path. O&M's I-8 failure redelivers via SQS; it never silently drops an MFA requirement.
 
@@ -916,7 +916,7 @@ Two-stage Dockerfile: a Go builder stage compiles the binaries, the runtime stag
 
 ### Helm chart
 
-`deploy/helm/` renders a single `Deployment` for the server, a migrate hook `Job`, and 9 `CronJob` resources, all from the same image. Each CronJob overrides `command: ["/iam-realm-provisioner-reconciler"]` with `--job=<name>`. Schedules are taken from `values.yaml`'s `cronjobs:` map, matched 1:1 to `cmd/reconciler/jobs/*.go`:
+`deploy/helm/` renders a single `Deployment` for the server, a migrate hook `Job`, and 9 scheduled `CronJob` resources (plus the suspended-by-default `mfa-role-backfill`, rendered only when `cronjobs.mfaRoleBackfill.enabled`), all from the same image. Each CronJob overrides `command: ["/iam-realm-provisioner-reconciler"]` with `--job=<name>`. Schedules are taken from `values.yaml`'s `cronjobs:` map, matched 1:1 to `cmd/reconciler/jobs/*.go`:
 
 | CronJob | Schedule | Purpose |
 |---|---|---|
@@ -929,6 +929,7 @@ Two-stage Dockerfile: a Go builder stage compiles the binaries, the runtime stag
 | `processed-events-prune` | `30 4 * * *` | Prune `processed_events` past `PROCESSED_EVENTS_TTL_DAYS` |
 | `ledger-prune` | `0 5 * * *` | Prune `provisioning_operations` past `PROVISIONING_OPERATIONS_TTL_DAYS` (30) and `rls_violation_log` past `RLS_VIOLATION_LOG_TTL_DAYS` (90), in batched deletes |
 | `realm-converge` | `0 6 * * *` | HLD G-5 (LLD rev 1.52, RP-D25): `ConvergeRealm` on every live dedicated realm — MFA browser flow, password reset, SMTP relay, themes, `tender-web`'s URIs. Keyset-paged; a failing realm is retried next run. Own `RECONCILER_TIMEOUT=50m`. |
+| `mfa-role-backfill` | on demand (suspended; `0 0 1 1 *` never fires) | A4, RP-D34 (LLD rev 1.59): for every live realm (shared + dedicated, `ListLiveRealms`) asks O&M's I-8 per user and assigns `requires-mfa` where needed and missing. Additive, idempotent. `MFA_BACKFILL_DRY_RUN`; own `RECONCILER_TIMEOUT=50m` |
 
 **Migrate hook.** `templates/migrate-job.yaml` runs `/migrate` before the Deployment's pods roll (`pre-install,pre-upgrade`), so replicas run with `RUN_MIGRATIONS=false`. Hook ordering: the Secret (weight -9), then a hook-scoped NetworkPolicy allowing DNS + Postgres egress (weight -5 — the namespace is default-deny), then the Job (weight 0). The Job runs as the namespace's `default` ServiceAccount with no token mounted, because the chart's own ServiceAccount does not exist yet during a first install's pre-install hooks.
 
@@ -949,7 +950,7 @@ Rolling deploy, 2 replicas. `migrate.Runner` `lock_timeout=30s`. Additive change
   - `internal/adapter/inbound/http/*_test.go` (functional `fake*` mocks of every port): request binding, path/param parsing, idempotency-key handling, and every `domain.Error` code's HTTP-status mapping per handler.
   - `internal/adapter/outbound/keycloak/*_test.go`: gocloak pointed at an `httptest.Server` standing in for Keycloak's REST API — every realm/user/IdP/MFA method's success and error branches, without a real container.
   - `internal/adapter/outbound/postgres/*_test.go`: pure-logic branches (`withPool`, `wrapConnErr`, `nilIfZeroUUID`) that don't need a live database.
-  - `cmd/reconciler/jobs/*_test.go` (functional mocks, `package jobs` white-box): each of the 9 reconciler jobs' dispatch logic, including RP-C3's two-phase suspend/offboard split — `SubscriptionLapses==nil` degradation, `BatchLimit` budget-sharing between phases, per-tenant idempotency-ledger keys, already-suspended/offboarded no-ops, and the RP-EVT-4 export→put→delete→commit call order.
+  - `cmd/reconciler/jobs/*_test.go` (functional mocks, `package jobs` white-box): each of the 10 registered reconciler jobs' dispatch logic, including RP-C3's two-phase suspend/offboard split — `SubscriptionLapses==nil` degradation, `BatchLimit` budget-sharing between phases, per-tenant idempotency-ledger keys, already-suspended/offboarded no-ops, and the RP-EVT-4 export→put→delete→commit call order.
 
 - **Postgres / RLS** (`test/postgres/`, testcontainers-go, real PG, full migration suite):
   - RLS fail-closed (missing GUC / cross-tenant write / malformed GUC — all 0 rows or policy violation).
