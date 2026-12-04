@@ -21,13 +21,6 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/core/port"
 )
 
-// mfaRequiringRoles mirrors O&M's tenant-role vocabulary (§8.6) — a user
-// holding either still requires MFA regardless of department level.
-var mfaRequiringRoles = map[string]bool{"tenant_owner": true, "tenant_admin": true}
-
-// mfaRequiringLevels mirrors O&M's department-level vocabulary (§6.5).
-var mfaRequiringLevels = map[string]bool{"reviewer": true, "approver": true}
-
 // membershipProjection is the subset of O&M's I-8 MembershipProjection this
 // client reads (§18.3 cross-check against iam-org-membership's
 // AuthZService.MembershipProjection).
@@ -61,8 +54,8 @@ func New(baseURL string, timeout time.Duration, log port.Logger) *Client {
 
 // HasResidualMFARequirement calls O&M's I-8
 // GET /api/v1/internal/users/:id/memberships?tenant_id=<uuid> and reports
-// whether userID still holds tenant_owner/tenant_admin or a
-// reviewer/approver department mapping.
+// whether userID still holds a role or department level in the MFA-required
+// set (domain.MFARequiringTenantRole / MFARequiringDeptLevel, RP-D35).
 func (c *Client) HasResidualMFARequirement(ctx context.Context, tenantID, userID uuid.UUID) (bool, error) {
 	url := fmt.Sprintf("%s/api/v1/internal/users/%s/memberships?tenant_id=%s", c.baseURL, userID, tenantID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
@@ -95,12 +88,12 @@ func (c *Client) HasResidualMFARequirement(ctx context.Context, tenantID, userID
 		return false, fmt.Errorf("orgmembership: decode I-8 response: %w", err)
 	}
 	for _, r := range proj.Roles {
-		if mfaRequiringRoles[r] {
+		if domain.MFARequiringTenantRole(r) {
 			return true, nil
 		}
 	}
 	for _, d := range proj.Departments {
-		if mfaRequiringLevels[d.Level] {
+		if domain.MFARequiringDeptLevel(d.Level) {
 			return true, nil
 		}
 	}

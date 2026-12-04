@@ -320,6 +320,51 @@ func TestMembershipConsumer_TenantRoleGranted_Assigns(t *testing.T) {
 	assert.Equal(t, userID, mfa.calls[0].userID)
 }
 
+// Every role in the MFA-required set assigns on grant; a role outside it
+// changes nothing (RP-D35).
+func TestMembershipConsumer_TenantRoleGranted_OnlyMFARequiringRolesAssign(t *testing.T) {
+	for role, wantCall := range map[string]bool{
+		"tenant_owner": true, "tenant_admin": true, "tender_admin": true,
+		"member": false, "some_future_role": false,
+	} {
+		t.Run(role, func(t *testing.T) {
+			mfa := &stubMfaSyncer{}
+			c := newTestMembership(mfa, newStubDedup())
+			env := envelope(t, domain.EventTenantRoleGranted, domain.TenantRoleGrantedPayload{
+				UserID: uuid.New(), TenantID: uuid.New(), RoleCode: role, ActorID: uuid.New(),
+			})
+			require.NoError(t, c.Handle(context.Background(), env))
+			assert.Equal(t, wantCall, len(mfa.calls) == 1)
+			if wantCall {
+				assert.True(t, mfa.calls[0].grant)
+			}
+		})
+	}
+}
+
+// A revoke of an MFA-requiring role (tender_admin included) runs the
+// reconcile; a revoke of any other role cannot change the answer, so it
+// makes no call and no I-8 round trip.
+func TestMembershipConsumer_TenantRoleRevoked_OnlyMFARequiringRolesReconcile(t *testing.T) {
+	for role, wantCall := range map[string]bool{
+		"tenant_owner": true, "tenant_admin": true, "tender_admin": true,
+		"member": false, "some_future_role": false,
+	} {
+		t.Run(role, func(t *testing.T) {
+			mfa := &stubMfaSyncer{}
+			c := newTestMembership(mfa, newStubDedup())
+			env := envelope(t, domain.EventTenantRoleRevoked, domain.TenantRoleRevokedPayload{
+				UserID: uuid.New(), TenantID: uuid.New(), RoleCode: role, ActorID: uuid.New(),
+			})
+			require.NoError(t, c.Handle(context.Background(), env))
+			assert.Equal(t, wantCall, len(mfa.calls) == 1)
+			if wantCall {
+				assert.False(t, mfa.calls[0].grant)
+			}
+		})
+	}
+}
+
 func TestMembershipConsumer_MalformedPayload_DecodeErrorPerEventType(t *testing.T) {
 	for _, eventType := range []string{
 		domain.EventDepartmentMembershipGranted,

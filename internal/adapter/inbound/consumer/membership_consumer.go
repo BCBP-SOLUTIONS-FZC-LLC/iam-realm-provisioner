@@ -22,7 +22,9 @@ type mfaSyncer interface {
 // DepartmentMembershipGranted, DepartmentMembershipLevelChanged,
 // TenantRoleGranted, TenantRoleRevoked -> MfaService.SyncRequiresMfa.
 //
-// mfaRequiringLevels/mfaRequiringRoles mirror O&M's vocabulary (§6.5/§8.6).
+// Which roles and levels require MFA is domain.MFARequiringTenantRole /
+// MFARequiringDeptLevel (RP-D35), shared with the adapter's pre-revoke
+// check and the mfa-role-backfill job.
 //
 // Unlike TenantConsumer and BillingConsumer, this handler's only side effect
 // is a Keycloak realm-role mutation — it writes nothing to Postgres. There
@@ -43,8 +45,6 @@ type MembershipConsumer struct {
 func NewMembershipConsumer(mfa mfaSyncer, inbox port.Inbox, log port.Logger) *MembershipConsumer {
 	return &MembershipConsumer{mfa: mfa, inbox: inbox, log: log}
 }
-
-var mfaRequiringLevels = map[string]bool{"reviewer": true, "approver": true}
 
 // Handle implements events.Handler.
 func (c *MembershipConsumer) Handle(ctx context.Context, env events.Envelope[json.RawMessage]) error {
@@ -75,7 +75,7 @@ func (c *MembershipConsumer) Handle(ctx context.Context, env events.Envelope[jso
 		if err := json.Unmarshal(env.Payload, &p); err != nil {
 			return fmt.Errorf("membership consumer: decode %s: %w", env.Type, err)
 		}
-		if mfaRequiringLevels[p.Level] {
+		if domain.MFARequiringDeptLevel(p.Level) {
 			handleErr = c.mfa.SyncRequiresMfa(withTenantGUC(ctx, p.TenantID), p.TenantID, p.UserID, true)
 		}
 	case domain.EventDepartmentMembershipLevelChanged:
@@ -83,7 +83,7 @@ func (c *MembershipConsumer) Handle(ctx context.Context, env events.Envelope[jso
 		if err := json.Unmarshal(env.Payload, &p); err != nil {
 			return fmt.Errorf("membership consumer: decode %s: %w", env.Type, err)
 		}
-		if mfaRequiringLevels[p.NewLevel] {
+		if domain.MFARequiringDeptLevel(p.NewLevel) {
 			handleErr = c.mfa.SyncRequiresMfa(withTenantGUC(ctx, p.TenantID), p.TenantID, p.UserID, true)
 		}
 		// A de-elevation (approver -> preparator) is NOT a drop trigger
@@ -94,13 +94,20 @@ func (c *MembershipConsumer) Handle(ctx context.Context, env events.Envelope[jso
 		if err := json.Unmarshal(env.Payload, &p); err != nil {
 			return fmt.Errorf("membership consumer: decode %s: %w", env.Type, err)
 		}
-		handleErr = c.mfa.SyncRequiresMfa(withTenantGUC(ctx, p.TenantID), p.TenantID, p.UserID, true)
+		// A role that does not require MFA changes nothing (acked below).
+		if domain.MFARequiringTenantRole(p.RoleCode) {
+			handleErr = c.mfa.SyncRequiresMfa(withTenantGUC(ctx, p.TenantID), p.TenantID, p.UserID, true)
+		}
 	case domain.EventTenantRoleRevoked:
 		var p domain.TenantRoleRevokedPayload
 		if err := json.Unmarshal(env.Payload, &p); err != nil {
 			return fmt.Errorf("membership consumer: decode %s: %w", env.Type, err)
 		}
-		handleErr = c.mfa.SyncRequiresMfa(withTenantGUC(ctx, p.TenantID), p.TenantID, p.UserID, false)
+		// Same set as the grant: revoking a role outside it cannot change
+		// whether the user needs MFA, so skip the I-8 round trip.
+		if domain.MFARequiringTenantRole(p.RoleCode) {
+			handleErr = c.mfa.SyncRequiresMfa(withTenantGUC(ctx, p.TenantID), p.TenantID, p.UserID, false)
+		}
 	}
 	if handleErr != nil {
 		return fmt.Errorf("membership consumer: %s: %w", env.Type, handleErr)
