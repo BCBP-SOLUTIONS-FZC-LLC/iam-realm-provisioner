@@ -602,7 +602,7 @@ sequenceDiagram
 
 | Queue | Topic | Filter | Handler |
 |---|---|---|---|
-| `membership-realm-q` | `iam.membership.events` | `DepartmentMembershipGranted`, `DepartmentMembershipLevelChanged`, `TenantRoleGranted`, `TenantRoleRevoked` | MFA-role sync (`MfaService.SyncRequiresMfa`) — unconditional assign-if-absent on grant, revoke on `TenantRoleRevoked` only after `OrgMembershipClient.HasResidualMFARequirement` (O&M's I-8) confirms no residual requirement. I-8 failure is **fail-open via SQS redelivery** (the message is not deleted), so MFA is never silently dropped. |
+| `membership-realm-q` | `iam.membership.events` | `DepartmentMembershipGranted`, `DepartmentMembershipLevelChanged`, `TenantRoleGranted`, `TenantRoleRevoked` | MFA-role sync (`MfaService.SyncRequiresMfa`; the owner's role is assigned by RP-1/RP-2 at creation, RP-D33) — unconditional assign-if-absent on grant, revoke on `TenantRoleRevoked` only after `OrgMembershipClient.HasResidualMFARequirement` (O&M's I-8) confirms no residual requirement. I-8 failure is **fail-open via SQS redelivery** (the message is not deleted), so MFA is never silently dropped. |
 | `tenant-realm-q` | `iam.tenant.events` | `TrialStarted` | Record local `trial_ends_at` (RP-4) — this service never queries O&M for expired trials, it's push-only |
 | `billing-realm-q` | `billing.events` | `TenantReactivated` (`source=billing`) | Re-enable a suspended dedicated realm (no-op if not suspended) |
 

@@ -674,6 +674,14 @@ func (s *ProvisioningService) ProvisionTrial(ctx context.Context, idempotencyKey
 		return nil, err
 	}
 
+	// The owner must enroll TOTP at the very first sign-in, so requires-mfa
+	// is assigned here rather than waiting for O&M's TenantRoleGranted to
+	// reach membership-realm-q (A4). Idempotent: a replay re-applies it.
+	if err := s.keycloak.AssignRequiresMFA(ctx, s.sharedRealm, kcUserID); err != nil {
+		s.failIdempotency(ctx, idempotencyKey)
+		return nil, err
+	}
+
 	// §2.5/RP-17: mint the tenant's platform-automation principal in the
 	// shared trial realm before the local commit — one more Keycloak-effect
 	// step in this flow's effect-first sequence (§9.1). Tenant-scoped
@@ -862,6 +870,15 @@ func (s *ProvisioningService) ProvisionDirect(ctx context.Context, idempotencyKe
 		if !isInvalidRequest(err) {
 			s.bestEffortDeleteRealm(ctx, realmName)
 		}
+		s.failIdempotency(ctx, idempotencyKey)
+		return nil, err
+	}
+
+	// The owner must enroll TOTP at the very first sign-in (A4): assign
+	// requires-mfa now instead of waiting for O&M's TenantRoleGranted.
+	// Same compensating teardown as the other Keycloak-effect steps.
+	if err := s.keycloak.AssignRequiresMFA(ctx, realmName, kcUserID); err != nil {
+		s.bestEffortDeleteRealm(ctx, realmName)
 		s.failIdempotency(ctx, idempotencyKey)
 		return nil, err
 	}

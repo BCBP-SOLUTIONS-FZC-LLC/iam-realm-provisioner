@@ -6,6 +6,10 @@ This service has never been deployed to any environment — there is no released
 
 ## [Unreleased]
 
+### Fixed (2026-12-04 — A4: the owner enrolls MFA at the first sign-in)
+
+- **RP-1 and RP-2 assign `requires-mfa` to the owner right after creating it** (LLD rev 1.58, RP-D33; `AssignRequiresMFA`, assign-if-absent, before the platform-automation mint and the local commit). Before, the role arrived only when O&M's I-1 `TenantRoleGranted` reached `membership-realm-q`, so the owner's first sign-in could go through without MFA, and an event that ended in the DLQ would leave the owner without it for good. A failure here fails the idempotency key like any other Keycloak-effect step (RP-2 also tears down the new realm), and a replay re-applies the role. The consumer path (`SyncRequiresMfa`) stays for later grants and revokes. Not covered: users RP-3 migrates into a dedicated realm.
+
 ### Changed (2026-11-27 — dependencies updated to latest)
 
 - **Go 1.26.11 → 1.27.4** (`go.mod`; Dockerfile builder `golang:1.27.4-bookworm`, digest-pinned; CI reads `go-version-file: go.mod`). Required by gocloak v15, which declares `go 1.27.0`.

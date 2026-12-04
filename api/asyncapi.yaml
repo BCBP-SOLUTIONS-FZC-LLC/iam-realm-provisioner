@@ -207,7 +207,9 @@ channels:
     description: |
       Drives MfaService.SyncRequiresMfa (§8.6). Adds requires-mfa
       unconditionally on grant/elevate; drops it only on TenantRoleRevoked,
-      after an O&M I-8 residual-MFA-requirement check.
+      after an O&M I-8 residual-MFA-requirement check. The tenant owner
+      already holds requires-mfa from RP-1/RP-2 (RP-D33), so the owner's
+      TenantRoleGranted is a no-op here.
     messages:
       DepartmentMembershipGranted:
         $ref: '#/components/messages/DepartmentMembershipGranted'

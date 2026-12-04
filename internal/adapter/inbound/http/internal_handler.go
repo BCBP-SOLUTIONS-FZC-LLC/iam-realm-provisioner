@@ -94,7 +94,7 @@ type provisionTrialRequest struct {
 // ProvisionTrial handles RP-1 (POST /tenants/provision-trial).
 //
 // @Summary      RP-1 — Provision trial realm
-// @Description  Creates a shared trial realm for a new tenant and seeds the admin user. Keycloak-effect-first: realm is created in Keycloak before the local row is committed. Idempotent on Idempotency-Key reuse: replays the stored result without re-provisioning. Requires terms_acceptance (the owner's terms-of-service acceptance): recorded for Audit Log as legal.terms.accepted in the same transaction (one record per tenant, owner and version), never put on an event. accepted_at must lie within [now-24h, now+10m].
+// @Description  Creates a shared trial realm for a new tenant and seeds the admin user. Keycloak-effect-first: realm is created in Keycloak before the local row is committed. The owner is assigned the requires-mfa realm role right after creation, so the first sign-in enrolls TOTP (a failure fails the call and the key is reclaimable). Idempotent on Idempotency-Key reuse: replays the stored result without re-provisioning. Requires terms_acceptance (the owner's terms-of-service acceptance): recorded for Audit Log as legal.terms.accepted in the same transaction (one record per tenant, owner and version), never put on an event. accepted_at must lie within [now-24h, now+10m].
 // @Tags         Provisioning
 // @Accept       json
 // @Produce      json
@@ -164,7 +164,7 @@ type provisionDirectRequest struct {
 // ProvisionDirect handles RP-2 (POST /tenants/provision-direct).
 //
 // @Summary      RP-2 — Provision dedicated paid realm
-// @Description  Creates a dedicated realm for a direct-paid tenant using least-loaded shard placement. Keycloak-effect-first. Idempotent on Idempotency-Key reuse. Requires terms_acceptance, recorded for Audit Log as legal.terms.accepted exactly as in RP-1.
+// @Description  Creates a dedicated realm for a direct-paid tenant using least-loaded shard placement. Keycloak-effect-first. The admin/owner is assigned the requires-mfa realm role right after creation (a failure tears the new realm down and fails the call). Idempotent on Idempotency-Key reuse. Requires terms_acceptance, recorded for Audit Log as legal.terms.accepted exactly as in RP-1.
 // @Tags         Provisioning
 // @Accept       json
 // @Produce      json

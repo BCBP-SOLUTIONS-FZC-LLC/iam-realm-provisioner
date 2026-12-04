@@ -539,6 +539,8 @@ func (m *mockTokenServiceClient) JWKSURLFor(tenantID uuid.UUID) string {
 // §9.3/§2.5) that most tests here have no reason to assert on; a test
 // exercising that cleanup itself overrides it on kc afterward.
 func wirePlatformAutomationHappyPath(kc *mockKeycloakAdmin) *mockTokenServiceClient {
+	// RP-1/RP-2 assign requires-mfa to the owner right after creating it.
+	kc.AssignRequiresMFAFn = func(ctx context.Context, realmName string, userID uuid.UUID) error { return nil }
 	kc.CreateServiceAccountClientFn = func(ctx context.Context, realmName, clientID, jwksURL string) (uuid.UUID, bool, error) {
 		return uuid.New(), true, nil
 	}

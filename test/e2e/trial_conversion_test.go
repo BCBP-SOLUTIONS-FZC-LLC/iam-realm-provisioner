@@ -117,6 +117,11 @@ func TestTrialProvisionThenConvert(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, dedicatedUsers, trialResult.KeycloakUserID, "conversion must preserve the Keycloak user id (sub)")
 
+	// A4: the owner got requires-mfa at RP-1 and keeps it across RP-3.
+	ownerHasMFA, err := kcAdmin.HasRequiresMFA(ctx, dedicatedRealm, trialResult.KeycloakUserID)
+	require.NoError(t, err)
+	assert.True(t, ownerHasMFA, "the migrated owner must still hold requires-mfa in the dedicated realm")
+
 	// ...and no longer resolves in the shared trial realm (MigrateUser
 	// deletes the source-realm user as part of the cross-realm migrate).
 	trialUsersAfter, err := kcAdmin.ListUsersByTenant(ctx, sharedRealm, tenantID)
