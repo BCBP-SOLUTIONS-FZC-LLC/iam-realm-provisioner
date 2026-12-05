@@ -829,11 +829,11 @@ Unlike a compose file that starts infra-only, this repo's `docker-compose.yml` i
 | Container | Image | Host port(s) | Purpose |
 |---|---|---|---|
 | `app` | built from local `Dockerfile` | `8080`, `9090` | This service itself, when run via `docker compose up` rather than `make run` |
-| `postgres` | `postgres:16.16-alpine` | `5544 → 5432` | Primary store, seeded by `scripts/init-db.sql` |
-| `floci` | `floci/floci:2.1.0-compat` | `4572 → 4566` | SNS/SQS/S3/Glue Schema Registry (all free — no Pro tier needed) |
-| `floci-ui` | `floci/floci-ui:0.5.0` | `4504 → 4500` | Web console for `floci` — http://localhost:4504 |
+| `postgres` | `postgres:19-alpine` | `5544 → 5432` | Primary store, seeded by `scripts/init-db.sql` |
+| `floci` | `floci/floci:2.6.0-compat` | `4572 → 4566` | SNS/SQS/S3/Glue Schema Registry (all free — no Pro tier needed) |
+| `floci-ui` | `floci/floci-ui:0.10.0` | `4504 → 4500` | Web console for `floci` — http://localhost:4504 |
 | `keycloak` | `quay.io/keycloak/keycloak:26.0` | `8091 → 8080` | `start-dev` mode, admin/admin — **not for production use** |
-| `openbao` | `openbao/openbao:latest` | `8210 → 8200` | `server -dev` mode, in-memory, auto-unsealed — **not for production use**; prints its dev root token to `docker compose logs openbao` |
+| `openbao` | `openbao/openbao:2.7.3` | `8210 → 8200` | `server -dev` mode, in-memory, auto-unsealed — **not for production use**; prints its dev root token to `docker compose logs openbao` |
 
 `make docker-up` only starts `postgres`, `floci`, `floci-ui`, `keycloak`, and `openbao` — not `app` — so local dev typically still runs the service itself via `make run` for fast rebuilds.
 

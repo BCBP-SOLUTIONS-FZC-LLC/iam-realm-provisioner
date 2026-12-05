@@ -85,7 +85,10 @@ spec:
               - "*/realm"
     {{- end }}
     {{- if .Values.signupBffCaller.enabled }}
-    # ── Signup BFF → RP-1/RP-2 (BFF-1, pod-level) ─────────────────────────
+    # ── Signup BFF → RP-1/RP-2 and RP-10 (BFF-1, pod-level) ───────────────
+    # RP-10 (trial reactivation link, Signup BFF LLD §22) is matched by suffix
+    # because Istio has no mid-path wildcard, exactly like Billing's */convert.
+    # The app layer still requires x-tenant-id == path tenant and iam-system.
     # Admitted by principal, not namespace, so no other workload in bff is
     # granted anything.
     - from:
@@ -98,6 +101,13 @@ spec:
             paths:
               - "/api/v1/internal/tenants/provision-trial"
               - "/api/v1/internal/tenants/provision-direct"
+              - "*/reactivate"
+        # RP-11 read: the BFF checks the tenant is still an expired trial before RP-10
+        # (Signup BFF LLD §22.2). Read-only; same iam-system role check in the app.
+        - operation:
+            methods: ["GET"]
+            paths:
+              - "*/realm"
     {{- end }}
 ---
 # RP-4 is Billing's alone (LLD §5.4.1): Billing learns of a reversal only

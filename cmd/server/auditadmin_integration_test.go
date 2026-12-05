@@ -32,7 +32,7 @@ import (
 func TestRunAuditAdmin_RealSchema(t *testing.T) {
 	ctx := context.Background()
 	pgContainer, err := tcpostgres.Run(ctx,
-		"postgres:16.16-alpine",
+		"postgres:19-alpine",
 		tcpostgres.WithDatabase("provisioner"),
 		tcpostgres.WithUsername("postgres"),
 		tcpostgres.WithPassword("testpassword"),

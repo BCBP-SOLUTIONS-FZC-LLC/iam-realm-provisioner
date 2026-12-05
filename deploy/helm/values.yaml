@@ -496,8 +496,11 @@ commercialCallers:
     existingCallerNamespaces: []
 
 # Signup BFF (Signup BFF decision BFF-1; BFF open gap A-1, option B) — calls
-# RP-1 (POST /api/v1/internal/tenants/provision-trial) and RP-2
-# (POST /api/v1/internal/tenants/provision-direct) and nothing else. It runs
+# RP-1 (POST /api/v1/internal/tenants/provision-trial), RP-2
+# (POST /api/v1/internal/tenants/provision-direct) and RP-10 (POST
+# /api/v1/internal/tenants/:id/reactivate, the trial reactivation link, Signup
+# BFF LLD §22) plus the read-only RP-11 (GET /api/v1/internal/tenants/:id/realm)
+# it uses to check eligibility, and nothing else. It runs
 # in its own namespace (bff), never in iam or gateway. Admission is per pod,
 # not per namespace, so a future service placed in bff gets nothing without
 # its own explicit grant:
@@ -506,7 +509,7 @@ commercialCallers:
 #     would admit the whole namespace, so the chart fails instead.
 #   - Istio AuthorizationPolicy (commercialCallers.istio.enabled): a rule for
 #     the bff-signup ServiceAccount's SPIFFE principal, limited to the exact
-#     RP-1 and RP-2 paths.
+#     RP-1 and RP-2 paths and the */reactivate (RP-10) and */realm (RP-11 read) suffixes.
 # podSelector must match the labels on the bff-signup pods (the
 # BCBP-SOLUTIONS-FZC-LLC/bff-signup chart).
 signupBffCaller:

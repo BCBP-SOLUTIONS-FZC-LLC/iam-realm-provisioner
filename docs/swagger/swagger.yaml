@@ -2,6 +2,11 @@ basePath: /api/v1/internal
 definitions:
   github_com_BCBP-SOLUTIONS-FZC-LLC_platform-gincommon_v2_internal_problem.FieldError:
     properties:
+      code:
+        description: |-
+          Code is an optional stable, machine-readable code for this field error (upper
+          snake case, e.g. "DUPLICATE_SEQUENCE_FLOW"). Serialised only when set.
+        type: string
       field:
         description: Field is the JSON path of the invalid field (e.g. "deadline",
           "items[0].sku").
