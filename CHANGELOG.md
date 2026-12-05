@@ -6,6 +6,10 @@ This service has never been deployed to any environment — there is no released
 
 ## [Unreleased]
 
+### Security (2026-12-05 - Signup BFF admitted on RP-10, LLD rev 1.63)
+- **The Signup BFF may call RP-10** (`POST /api/v1/internal/tenants/:id/reactivate`) for the trial reactivation link (Notification hand-off C-IAM-15; Signup BFF LLD §22). The `signupBffCaller` Istio rule gains the suffix path `*/reactivate` and a read-only `GET */realm` (RP-11, so the BFF can check that the tenant is still an expired trial before RP-10); it still admits only `cluster.local/ns/bff/sa/bff-signup`, POST, on the API port, and the NetworkPolicy is unchanged (already per pod). `check-cd19-access-matrix.py` asserts the new path. No route or contract change: the app layer still requires `iam-system`, `x-tenant-id` equal to the path tenant and an `Idempotency-Key`.
+- **Decision: no guard inside RP-10; the BFF checks eligibility itself (RP-11 read).** RP-10 still re-enables any non-offboarded tenant for every caller. A valid old trial link could therefore re-enable a tenant that later became paid and was suspended (bounded by the link expiry); this is a recorded, accepted limitation. Any future split between self-service and operator actions will use a dedicated product-state check, not caller-dependent RP-10 behaviour. See LLD rev 1.63.
+
 ### Outstanding (2026-12-05 - Notification hand-off, N-OD13: owned by this service)
 - **Device cookie.** Mint a long-lived random device cookie in the `tender-browser` browser flow and record it as `details.device_id` on the Keycloak `LOGIN` event. The Event Consumer already forwards it as the optional `LoginSuccess.device_id` (opaque token, `[A-Za-z0-9_.:-]`, at most 128 characters). Until this ships, Notification's `security.new_device_login` stays dark. No target release yet.
 - **Lockout expiry.** Supply `details.locked_until` on the `LOGIN_ERROR` / `user_temporarily_disabled` event so `AccountLockedOut` and Notification's email can show an unlock time. Optional; with the G-5 thresholds the maximum wait is 900 s.

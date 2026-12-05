@@ -67,6 +67,8 @@ BILLING_OPS = {
 BFF_OPS = {
     ("POST", "/api/v1/internal/tenants/provision-trial"),
     ("POST", "/api/v1/internal/tenants/provision-direct"),
+    ("POST", "*/reactivate"),  # RP-10 (Signup BFF trial reactivation link)
+    ("GET", "*/realm"),        # RP-11 (Signup BFF eligibility read before RP-10)
 }
 # router.go routes each Istio rule must reach — no more, no fewer.
 BILLING_ROUTES = {
@@ -77,6 +79,8 @@ BILLING_ROUTES = {
 BFF_ROUTES = {
     ("POST", "/api/v1/internal/tenants/provision-trial"),   # RP-1
     ("POST", "/api/v1/internal/tenants/provision-direct"),  # RP-2
+    ("POST", "/api/v1/internal/tenants/:id/reactivate"),    # RP-10
+    ("GET", "/api/v1/internal/tenants/:id/realm"),          # RP-11 (read)
 }
 BILLING_ONLY_ROUTES = {
     ("POST", "/api/v1/internal/tenants/:id/revert-conversion"),  # RP-4

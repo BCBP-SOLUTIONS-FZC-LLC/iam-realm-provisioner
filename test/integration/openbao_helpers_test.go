@@ -137,7 +137,7 @@ func setupOpenBao(t *testing.T) *openbaoEnv {
 	trPort := startFakeTokenReviewServer(t, baoSANamespace, baoSAName, saUID)
 
 	req := testcontainers.ContainerRequest{
-		Image:           "openbao/openbao:latest",
+		Image:           "openbao/openbao:2.7.3",
 		ExposedPorts:    []string{"8200/tcp"},
 		Cmd:             []string{"server", "-dev"},
 		HostAccessPorts: []int{trPort},
@@ -204,7 +204,7 @@ func setupOpenBao(t *testing.T) *openbaoEnv {
 // ServiceAccount JWT (mintServiceAccountJWT). The public half would be the
 // pem_keys value in OpenBao's auth/kubernetes/config static-JWT-validation
 // mode — attempted first here and found not to skip the TokenReview call
-// against openbao/openbao:latest (see setupOpenBao's doc comment), so only
+// against openbao/openbao:2.7.3 (see setupOpenBao's doc comment), so only
 // the private key is used, to sign the JWT the fake TokenReview stub then
 // vouches for.
 func genRSAKeypair(t *testing.T) *rsa.PrivateKey {
