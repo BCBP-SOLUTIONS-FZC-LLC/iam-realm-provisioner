@@ -133,6 +133,16 @@ type realmTemplateFlags struct {
 	DuplicateEmailsAllowed *bool `json:"duplicateEmailsAllowed,omitempty"`
 	EditUsernameAllowed    *bool `json:"editUsernameAllowed,omitempty"`
 	BruteForceProtected    *bool `json:"bruteForceProtected,omitempty"`
+	// Brute-force thresholds (HLD §11.4, gap G-5): temporary lockout after
+	// FailureFactor failures, WaitIncrementSeconds doubling... up to
+	// MaxFailureWaitSeconds; never a permanent lockout. Without these a
+	// realm keeps Keycloak's defaults (30 failures).
+	PermanentLockout            *bool `json:"permanentLockout,omitempty"`
+	FailureFactor               *int  `json:"failureFactor,omitempty"`
+	WaitIncrementSeconds        *int  `json:"waitIncrementSeconds,omitempty"`
+	MaxFailureWaitSeconds       *int  `json:"maxFailureWaitSeconds,omitempty"`
+	MaxDeltaTimeSeconds         *int  `json:"maxDeltaTimeSeconds,omitempty"`
+	QuickLoginCheckMilliSeconds *int  `json:"quickLoginCheckMilliSeconds,omitempty"`
 }
 
 // realmSettings is the body of the partial realm PUT: the template's token

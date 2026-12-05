@@ -96,6 +96,14 @@ func TestApplyRealmSettings_EnvironmentSettings(t *testing.T) {
 	assert.Equal(t, "tender-email", got["emailTheme"])
 	assert.Equal(t, "tender-browser", got["browserFlow"])
 	assert.Equal(t, true, got["resetPasswordAllowed"], "password reset is converged, not only set at create")
+	// HLD §11.4 / G-5: the lockout thresholds converge onto existing realms too.
+	assert.Equal(t, true, got["bruteForceProtected"])
+	assert.Equal(t, false, got["permanentLockout"], "an explicit false must be sent, not omitted")
+	assert.Equal(t, 10.0, got["failureFactor"])
+	assert.Equal(t, 60.0, got["waitIncrementSeconds"])
+	assert.Equal(t, 900.0, got["maxFailureWaitSeconds"])
+	assert.Equal(t, 43200.0, got["maxDeltaTimeSeconds"])
+	assert.Equal(t, 1000.0, got["quickLoginCheckMilliSeconds"])
 	smtp, _ := got["smtpServer"].(map[string]any)
 	assert.Equal(t, "h", smtp["host"])
 }

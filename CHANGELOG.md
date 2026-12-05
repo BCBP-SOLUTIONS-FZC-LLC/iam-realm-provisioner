@@ -6,6 +6,15 @@ This service has never been deployed to any environment — there is no released
 
 ## [Unreleased]
 
+### Outstanding (2026-12-05 - Notification hand-off, N-OD13: owned by this service)
+- **Device cookie.** Mint a long-lived random device cookie in the `tender-browser` browser flow and record it as `details.device_id` on the Keycloak `LOGIN` event. The Event Consumer already forwards it as the optional `LoginSuccess.device_id` (opaque token, `[A-Za-z0-9_.:-]`, at most 128 characters). Until this ships, Notification's `security.new_device_login` stays dark. No target release yet.
+- **Lockout expiry.** Supply `details.locked_until` on the `LOGIN_ERROR` / `user_temporarily_disabled` event so `AccountLockedOut` and Notification's email can show an unlock time. Optional; with the G-5 thresholds the maximum wait is 900 s.
+- **Recovery codes (`RecoveryCodesLow`).** Not decided. Realms offer no recovery codes (LLD §12.2). Notification prefers the extension adding `details.recovery_codes_remaining` to the login that used a code.
+
+### Fixed (2026-12-05 - G-5 brute-force thresholds, LLD rev 1.62)
+
+- **Realm template carries the HLD §11.4 lockout thresholds** (`failureFactor=10`, `waitIncrementSeconds=60`, `maxFailureWaitSeconds=900`, `maxDeltaTimeSeconds=43200`, `quickLoginCheckMilliSeconds=1000`, `permanentLockout=false`) in both template copies, applied at create and converged on existing realms through the partial realm `PUT` (`realmTemplateFlags`). Previously Keycloak's default of 30 failures applied. Tests: `admin_shared_realm_test.go`, `admin_realm_settings_test.go`.
+
 ### Added (2026-12-04 — platform realm: the operator console's `platform-web` client)
 
 - **`EnsurePlatformRealm` converges a public OIDC client for the operator console** (LLD rev 1.61, RP-D36), answering the frontend SDK's operator-workspace handoff (IAM item 3). `platform-web` (`PLATFORM_WEB_CLIENT_ID`): standard flow only, PKCE S256, exact redirect `<origin>/auth/callback`, post-logout `<origin>/`, web origin `<origin>` from `PLATFORM_WEB_BASE_URL` / `PLATFORM_WEB_EXTRA_BASE_URLS`, plus the access-token audience mapper and the ID-token-only name/email mappers. `PLATFORM_WEB_BASE_URL` is never defaulted: unset creates no client and behaviour is unchanged. A changed origin replaces the old URIs. Helm values, `.env-example`, README and `.claude/*` updated.

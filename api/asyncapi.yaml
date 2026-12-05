@@ -38,6 +38,12 @@ info:
                              Usage & Metering starts a fresh period, stops rendering
                              limits, purges raw usage, and resumes on reactivation.
 
+      tenant-notification-q → Notification  — filter (this service's events):
+                             TenantConverted, DirectPaidSignup, TrialExpired,
+                             TenantSuspended, TenantReactivated. (Org & Membership's
+                             TenantCreated, TrialStarted, TenantSettingChanged also
+                             route here; Notification creates the queue and filter.)
+
     Payload cautions for every consumer (no personal data in either field):
       TenantOffboarded.export_s3_key — points to the encrypted realm export,
         which DOES contain user data. Treat the key as sensitive: never log
