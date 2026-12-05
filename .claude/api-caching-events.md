@@ -105,6 +105,7 @@ Each queue has a `-dlq` sibling, `maxReceiveCount=5`. Dedup via `processed_event
 | `tenant-billing-q` | Billing Service | `TenantSuspended`, `TenantReactivated`, `TenantConverted`, `TenantOffboarded` (CD-24: operator suspensions + un-suspends previously invisible to Billing; CD-49 adds conversion and offboarding) |
 | `tenant-entitlements-q` | Entitlements Service | `TenantConverted`, `TenantSuspended`, `TenantReactivated`, `TenantOffboarded`, `TrialExpired` (CD-6). `TenantSubscriptionUpdated` is reserved for future use — handled by commercial-entitlements but not currently produced by any service (LLD rev 1.56). |
 | `tenant-usage-q` | Usage & Metering Service | `TenantConverted`, `TenantSuspended`, `TenantOffboarded`, `TenantReactivated` (CD-49) |
+| `tenant-notification-q` | Notification Service | This service's events: `TenantConverted`, `DirectPaidSignup`, `TrialExpired`, `TenantSuspended`, `TenantReactivated` (docs-only registry row; Notification creates the queue and filter; O&M's `TenantCreated`, `TrialStarted`, `TenantSettingChanged` also route there) |
 
 These are documented in `api/asyncapi.yaml` (three `sqsTenant*` server entries) and the LLD §7.4 consumer table for cross-team visibility. Each has a `-dlq` sibling, `maxReceiveCount=5`.
 

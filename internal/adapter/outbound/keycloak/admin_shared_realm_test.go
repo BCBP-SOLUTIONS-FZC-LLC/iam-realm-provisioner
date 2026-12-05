@@ -117,6 +117,34 @@ func TestRealmTemplate_TenderWebHardened(t *testing.T) {
 	assert.Equal(t, 0, *s.RefreshTokenMaxReuse)
 }
 
+// HLD §11.4 / gap G-5: the template carries the per-account lockout values
+// (10 failures, 60 s wait doubling to 900 s, temporary only), both in the
+// realm the create call posts (gocloak's RealmRepresentation) and in the
+// partial realm PUT struct that converges existing realms.
+func TestRealmTemplate_BruteForceThresholds(t *testing.T) {
+	rep, err := loadRealmTemplate()
+	require.NoError(t, err)
+	assert.True(t, *rep.BruteForceProtected)
+	assert.False(t, *rep.PermanentLockout, "permanent lockout is a DoS-on-legitimate-user pattern")
+	assert.Equal(t, 10, *rep.FailureFactor)
+	assert.Equal(t, 60, *rep.WaitIncrementSeconds)
+	assert.Equal(t, 900, *rep.MaxFailureWaitSeconds)
+	assert.Equal(t, 43200, *rep.MaxDeltaTimeSeconds)
+	assert.Equal(t, 1000, *rep.QuickLoginCheckMilliSeconds)
+
+	raw, err := readRealmTemplate()
+	require.NoError(t, err)
+	var flags realmTemplateFlags
+	require.NoError(t, json.Unmarshal(raw, &flags))
+	assert.True(t, *flags.BruteForceProtected)
+	assert.False(t, *flags.PermanentLockout)
+	assert.Equal(t, 10, *flags.FailureFactor)
+	assert.Equal(t, 60, *flags.WaitIncrementSeconds)
+	assert.Equal(t, 900, *flags.MaxFailureWaitSeconds)
+	assert.Equal(t, 43200, *flags.MaxDeltaTimeSeconds)
+	assert.Equal(t, 1000, *flags.QuickLoginCheckMilliSeconds)
+}
+
 // --- a stateful fake realm for the create/converge paths ---
 
 type fakeRealm struct {
@@ -359,6 +387,8 @@ func TestCreateRealmFromTemplate_WebClientFromConfigAndTokenSettings(t *testing.
 		"revokeRefreshToken": true, "refreshTokenMaxReuse": 0.0,
 		"resetPasswordAllowed": true, "registrationAllowed": false, "loginWithEmailAllowed": true,
 		"duplicateEmailsAllowed": false, "editUsernameAllowed": false, "bruteForceProtected": true,
+		"permanentLockout": false, "failureFactor": 10.0, "waitIncrementSeconds": 60.0,
+		"maxFailureWaitSeconds": 900.0, "maxDeltaTimeSeconds": 43200.0, "quickLoginCheckMilliSeconds": 1000.0,
 		"browserFlow": "tender-browser",
 	}, f.tokenSettings, "template settings, login flags and the MFA flow binding; no SMTP or theme when unset")
 	assertAdminOnlyTenantID(t, f.profile)
