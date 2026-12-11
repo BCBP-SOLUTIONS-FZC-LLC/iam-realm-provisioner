@@ -6,9 +6,10 @@ This service has never been deployed to any environment — there is no released
 
 ## [Unreleased]
 
-### Changed (2026-12-11 — Go 1.27.4 → 1.27.5; CVE fixes)
+### Changed (2026-12-11 — Go 1.27.4 → 1.27.5 and golang.org/x/net v0.63.0 → v0.64.0; CVE fixes)
 
 - **Go 1.27.4 → 1.27.5** (`go.mod`; Dockerfile builder `golang:1.27.5-bookworm`, digest-pinned). Fixes CVE-2026-97047 (net/http http2 trailer dedup), CVE-2026-97048 (MIME media type alloc), CVE-2026-97049 (mime/multipart content-disposition), CVE-2026-97050 (encoding/json memory), CVE-2026-97053 (net/http HTTP/2 proxy).
+- **`golang.org/x/net` v0.63.0 → v0.64.0** (indirect). Fixes CVE-2026-97044 (x/net/idna excessive CPU in IDNA processing) and CVE-2026-97047 (http2 trailer deduplication).
 
 ### Added (2026-12-11 — I-23: automation-principal sub registered with O&M after every mint, LLD rev 1.64)
 
