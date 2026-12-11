@@ -23,6 +23,10 @@ func (o backfillOrgMembership) HasResidualMFARequirement(_ context.Context, _, u
 	return o.needs[userID], nil
 }
 
+func (backfillOrgMembership) SetAutomationPrincipalID(context.Context, uuid.UUID, uuid.UUID) error {
+	return nil
+}
+
 // A4 backfill, against a real Keycloak and Postgres: an owner created before
 // RP-1/RP-2 assigned requires-mfa (simulated by removing it) gets it back,
 // in both the shared trial realm and a dedicated realm; a user O&M says

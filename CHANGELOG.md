@@ -6,6 +6,12 @@ This service has never been deployed to any environment — there is no released
 
 ## [Unreleased]
 
+### Added (2026-12-11 — I-23: automation-principal sub registered with O&M after every mint, LLD rev 1.64)
+
+- **`SetAutomationPrincipalID` on `OrgMembershipClient`** — new method calls O&M's I-23 `PUT /api/v1/internal/tenants/:id/automation-principal` to store the Keycloak SA user UUID after every `mintPlatformAutomation`. Fail-open: a failure logs a warning and never blocks provisioning. For ProvisionTrial/ProvisionDirect the O&M tenant row may not yet exist (created by async `TenantIdentityProvisioned` consumer) — the 404 is silently ignored; registration is retried implicitly at Convert time when the row is guaranteed live.
+- **`ProvisioningService.WithOrgMembership`** — new option wires the client; `orgMembership` field is nil-safe (safe default without the option). All four mint paths (ProvisionTrial, ProvisionDirect, Convert, RevertConversion) call `setAutomationPrincipal` after commit via a shared fail-open helper.
+- **`mintPlatformAutomation` now returns `keycloakSub uuid.UUID`** (the Keycloak SA user UUID from `CreateServiceAccountClient`) in addition to `principalID`. All call sites updated.
+
 ### Security (2026-12-05 - Signup BFF admitted on RP-10, LLD rev 1.63)
 - **The Signup BFF may call RP-10** (`POST /api/v1/internal/tenants/:id/reactivate`) for the trial reactivation link (Notification hand-off C-IAM-15; Signup BFF LLD §22). The `signupBffCaller` Istio rule gains the suffix path `*/reactivate` and a read-only `GET */realm` (RP-11, so the BFF can check that the tenant is still an expired trial before RP-10); it still admits only `cluster.local/ns/bff/sa/bff-signup`, POST, on the API port, and the NetworkPolicy is unchanged (already per pod). `check-cd19-access-matrix.py` asserts the new path. No route or contract change: the app layer still requires `iam-system`, `x-tenant-id` equal to the path tenant and an `Idempotency-Key`.
 - **Decision: no guard inside RP-10; the BFF checks eligibility itself (RP-11 read).** RP-10 still re-enables any non-offboarded tenant for every caller. A valid old trial link could therefore re-enable a tenant that later became paid and was suspended (bounded by the link expiry); this is a recorded, accepted limitation. Any future split between self-service and operator actions will use a dedicated product-state check, not caller-dependent RP-10 behaviour. See LLD rev 1.63.

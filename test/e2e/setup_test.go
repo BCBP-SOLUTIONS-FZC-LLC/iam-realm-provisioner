@@ -145,6 +145,10 @@ func (fakeOrgMembership) HasResidualMFARequirement(context.Context, uuid.UUID, u
 	return false, nil
 }
 
+func (fakeOrgMembership) SetAutomationPrincipalID(context.Context, uuid.UUID, uuid.UUID) error {
+	return nil
+}
+
 var _ port.OrgMembershipClient = fakeOrgMembership{}
 
 // fakeTokenService is a minimal in-memory port.TokenServiceClient — RP-1/

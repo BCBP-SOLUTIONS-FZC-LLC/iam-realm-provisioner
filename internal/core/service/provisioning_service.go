@@ -92,6 +92,11 @@ type ProvisioningService struct {
 	// shardLoads gives the cross-tenant per-shard realm counts RP-2/RP-3
 	// place a new dedicated realm by (WithShardLoads). nil fails placement.
 	shardLoads port.ShardLoads
+
+	// orgMembership is the I-23 client used to register the automation
+	// principal sub after every mintPlatformAutomation (Option A, §6.2.3.10).
+	// nil = skip registration (safe default; set via WithOrgMembership).
+	orgMembership port.OrgMembershipClient
 }
 
 // InvitationLifespan is how long an RP-5 invitation link stays valid: the
@@ -151,6 +156,14 @@ func (s *ProvisioningService) WithRealmOwners(o port.DedicatedRealmOwners) *Prov
 // sysPool.
 func (s *ProvisioningService) WithShardLoads(l port.ShardLoads) *ProvisioningService {
 	s.shardLoads = l
+	return s
+}
+
+// WithOrgMembership sets the Org & Membership client used to register the
+// automation principal sub after every mintPlatformAutomation (I-23, Option A,
+// §6.2.3.10). Registration is best-effort/fail-open — a nil client skips it.
+func (s *ProvisioningService) WithOrgMembership(c port.OrgMembershipClient) *ProvisioningService {
+	s.orgMembership = c
 	return s
 }
 
@@ -467,11 +480,15 @@ func (s *ProvisioningService) bestEffortDeleteServiceAccountClient(ctx context.C
 // whatever client that retry mints), matching this service's general
 // idempotent-replay recovery model, but persists indefinitely if no retry
 // ever happens.
-func (s *ProvisioningService) mintPlatformAutomation(ctx context.Context, idempotencyKey string, tenantID uuid.UUID, realmName, clientID string) (principalID uuid.UUID, err error) {
+// mintPlatformAutomation mints/re-mints the tenant's platform-automation SA,
+// registers it with Token Service, and issues its first credential. It now
+// also returns the Keycloak service-account user UUID (sub) so callers can
+// register it with Org & Membership via I-23 (Option A, §6.2.3.10).
+func (s *ProvisioningService) mintPlatformAutomation(ctx context.Context, idempotencyKey string, tenantID uuid.UUID, realmName, clientID string) (principalID, keycloakSub uuid.UUID, err error) {
 	defer func() { metrics.ServiceAccountRegisterTotal.WithLabelValues(outcome(err)).Inc() }()
 	sub, created, err := s.keycloak.CreateServiceAccountClient(ctx, realmName, clientID, s.tokenService.JWKSURLFor(tenantID))
 	if err != nil {
-		return uuid.Nil, err
+		return uuid.Nil, uuid.Nil, err
 	}
 	reg, err := s.tokenService.RegisterPrincipal(ctx, tenantID, port.RegisterPrincipalRequest{
 		PrincipalSub: sub, KeycloakClientID: clientID,
@@ -482,7 +499,7 @@ func (s *ProvisioningService) mintPlatformAutomation(ctx context.Context, idempo
 		if created {
 			s.bestEffortDeleteServiceAccountClient(ctx, realmName, clientID)
 		}
-		return uuid.Nil, err
+		return uuid.Nil, uuid.Nil, err
 	}
 	if _, err := s.tokenService.IssueOrRotateCredential(ctx, tenantID, reg.PrincipalID, port.IssueCredentialRequest{
 		RotationID: mintRotationID(idempotencyKey),
@@ -498,9 +515,25 @@ func (s *ProvisioningService) mintPlatformAutomation(ctx context.Context, idempo
 		// RP-C reconcilers handle any truly orphaned clients on their own
 		// schedule if no retry ever happens — a far less harmful state than
 		// a committed Token Service principal with no live Keycloak client.
-		return uuid.Nil, err
+		return uuid.Nil, uuid.Nil, err
 	}
-	return reg.PrincipalID, nil
+	return reg.PrincipalID, sub, nil
+}
+
+// setAutomationPrincipal calls I-23 to register keycloakSub with Org &
+// Membership (Option A, §6.2.3.10). Fail-open: a failure logs a warning but
+// must NOT block provisioning. For ProvisionTrial/ProvisionDirect the O&M
+// tenant row may not yet exist (created by async TenantIdentityProvisioned
+// consumer) — the 404 is expected and silently ignored; the registration
+// is retried implicitly at RP-3 Convert time when the row is guaranteed live.
+func (s *ProvisioningService) setAutomationPrincipal(ctx context.Context, tenantID, keycloakSub uuid.UUID) {
+	if s.orgMembership == nil {
+		return
+	}
+	if err := s.orgMembership.SetAutomationPrincipalID(ctx, tenantID, keycloakSub); err != nil {
+		s.log.WarnContext(ctx, "set automation principal: I-23 failed (non-fatal)",
+			"tenant_id", tenantID, "keycloak_sub", keycloakSub, "error", err.Error())
+	}
 }
 
 // resolveUserCreateConflict handles a domain.ErrUserEmailConflict from
@@ -687,7 +720,7 @@ func (s *ProvisioningService) ProvisionTrial(ctx context.Context, idempotencyKey
 	// step in this flow's effect-first sequence (§9.1). Tenant-scoped
 	// clientId: the shared realm cannot hold two clients named identically.
 	automationClientID := sharedPlatformAutomationClientID(req.TenantID)
-	principalID, err := s.mintPlatformAutomation(ctx, idempotencyKey, req.TenantID, s.sharedRealm, automationClientID)
+	principalID, automationSub, err := s.mintPlatformAutomation(ctx, idempotencyKey, req.TenantID, s.sharedRealm, automationClientID)
 	if err != nil {
 		s.failIdempotency(ctx, idempotencyKey)
 		return nil, err
@@ -720,6 +753,10 @@ func (s *ProvisioningService) ProvisionTrial(ctx context.Context, idempotencyKey
 		s.failIdempotency(ctx, idempotencyKey)
 		return nil, err
 	}
+
+	// I-23: register automation sub with O&M (fail-open; tenant row may not
+	// exist yet — created by async TenantIdentityProvisioned consumer).
+	s.setAutomationPrincipal(ctx, req.TenantID, automationSub)
 
 	body := marshalIdempotencyResult(ctx, s.log, "provision_trial", result)
 	if err := s.idempotency.Complete(ctx, idempotencyKey, body); err != nil {
@@ -886,7 +923,7 @@ func (s *ProvisioningService) ProvisionDirect(ctx context.Context, idempotencyKe
 	// §2.5/RP-17: mint the tenant's platform-automation principal in the
 	// new dedicated realm before the local commit — same compensating
 	// teardown as the two Keycloak-effect steps above on failure.
-	principalID, err := s.mintPlatformAutomation(ctx, idempotencyKey, req.TenantID, realmName, dedicatedPlatformAutomationClientID)
+	principalID, automationSub, err := s.mintPlatformAutomation(ctx, idempotencyKey, req.TenantID, realmName, dedicatedPlatformAutomationClientID)
 	if err != nil {
 		s.bestEffortDeleteRealm(ctx, realmName)
 		s.failIdempotency(ctx, idempotencyKey)
@@ -957,6 +994,10 @@ func (s *ProvisioningService) ProvisionDirect(ctx context.Context, idempotencyKe
 		s.failIdempotency(ctx, idempotencyKey)
 		return nil, err
 	}
+
+	// I-23: register automation sub with O&M (fail-open; tenant row may not
+	// exist yet — created by async TenantIdentityProvisioned consumer).
+	s.setAutomationPrincipal(ctx, req.TenantID, automationSub)
 
 	body := marshalIdempotencyResult(ctx, s.log, "provision_direct", result)
 	if err := s.idempotency.Complete(ctx, idempotencyKey, body); err != nil {
@@ -1142,7 +1183,7 @@ func (s *ProvisioningService) convertClaimed(ctx context.Context, idempotencyKey
 	// in place rather than creating a second principal). Placed here,
 	// before the user-migration loop begins, so a failure can still safely
 	// trigger the realmMayHaveMigratedUsers-gated teardown below.
-	principalID, err := s.mintPlatformAutomation(ctx, idempotencyKey, tenantID, realmName, dedicatedPlatformAutomationClientID)
+	principalID, automationSub, err := s.mintPlatformAutomation(ctx, idempotencyKey, tenantID, realmName, dedicatedPlatformAutomationClientID)
 	if err != nil {
 		if !realmMayHaveMigratedUsers {
 			s.bestEffortDeleteRealm(ctx, realmName)
@@ -1291,6 +1332,8 @@ func (s *ProvisioningService) convertClaimed(ctx context.Context, idempotencyKey
 	if err := s.idempotency.Complete(ctx, idempotencyKey, body); err != nil {
 		s.log.WarnContext(ctx, "convert: idempotency complete failed", "tenant_id", tenantID, "error", err.Error())
 	}
+	// I-23: tenant row already exists in O&M at this point — this call succeeds.
+	s.setAutomationPrincipal(ctx, tenantID, automationSub)
 	s.emailMigratedUsersAsync(ctx, "convert", realmName, tenantID, slug, true)
 	return result, nil
 }
@@ -1531,7 +1574,7 @@ func (s *ProvisioningService) revertConversionClaimed(ctx context.Context, idemp
 	// RP-17's RefreshServiceAccountKeys would silently no-op against it
 	// instead of surfacing the tenant's missing credential.
 	sharedClientID := sharedPlatformAutomationClientID(tenantID)
-	principalID, err := s.mintPlatformAutomation(ctx, idempotencyKey, tenantID, s.sharedRealm, sharedClientID)
+	principalID, automationSub, err := s.mintPlatformAutomation(ctx, idempotencyKey, tenantID, s.sharedRealm, sharedClientID)
 	if err != nil {
 		s.failIdempotency(ctx, idempotencyKey)
 		return nil, domain.NewError(domain.ErrConversionFailed, "mint platform-automation principal failed").WithDetails(map[string]any{"error": err.Error()})
@@ -1579,6 +1622,8 @@ func (s *ProvisioningService) revertConversionClaimed(ctx context.Context, idemp
 	}
 	// Waits for PUB-1 to name the shared realm again: O&M moves it back when
 	// it projects TrialReactivated (LLD §16 RP-14, resolved).
+	// I-23: tenant row exists in O&M — register the new shared-realm sub.
+	s.setAutomationPrincipal(ctx, tenantID, automationSub)
 	s.emailMigratedUsersAsync(ctx, "revert_conversion", s.sharedRealm, tenantID, revertSlug, true)
 	return result, nil
 }
