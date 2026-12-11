@@ -6,6 +6,10 @@ This service has never been deployed to any environment — there is no released
 
 ## [Unreleased]
 
+### Changed (2026-12-11 — Go 1.27.4 → 1.27.5; CVE fixes)
+
+- **Go 1.27.4 → 1.27.5** (`go.mod`; Dockerfile builder `golang:1.27.5-bookworm`, digest-pinned). Fixes CVE-2026-97047 (net/http http2 trailer dedup), CVE-2026-97048 (MIME media type alloc), CVE-2026-97049 (mime/multipart content-disposition), CVE-2026-97050 (encoding/json memory), CVE-2026-97053 (net/http HTTP/2 proxy).
+
 ### Added (2026-12-11 — I-23: automation-principal sub registered with O&M after every mint, LLD rev 1.64)
 
 - **`SetAutomationPrincipalID` on `OrgMembershipClient`** — new method calls O&M's I-23 `PUT /api/v1/internal/tenants/:id/automation-principal` to store the Keycloak SA user UUID after every `mintPlatformAutomation`. Fail-open: a failure logs a warning and never blocks provisioning. For ProvisionTrial/ProvisionDirect the O&M tenant row may not yet exist (created by async `TenantIdentityProvisioned` consumer) — the 404 is silently ignored; registration is retried implicitly at Convert time when the row is guaranteed live.
