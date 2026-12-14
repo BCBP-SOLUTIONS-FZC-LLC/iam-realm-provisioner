@@ -444,6 +444,10 @@ func (m *fakeOrgMembershipClient) HasResidualMFARequirement(ctx context.Context,
 	return m.HasResidualMFARequirementFn(ctx, tenantID, userID)
 }
 
+func (m *fakeOrgMembershipClient) SetAutomationPrincipalID(_ context.Context, _, _ uuid.UUID) error {
+	return nil
+}
+
 // ── fakeTokenServiceClient (§2.5, RP-17/RP-18). ──────────────────────────────
 
 type fakeTokenServiceClient struct {

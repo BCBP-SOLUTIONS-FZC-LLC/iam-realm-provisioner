@@ -25,6 +25,10 @@ func (f *fakeOrgMembership) HasResidualMFARequirement(_ context.Context, _, user
 	return f.needs[userID], f.err[userID]
 }
 
+func (f *fakeOrgMembership) SetAutomationPrincipalID(_ context.Context, _, _ uuid.UUID) error {
+	return nil
+}
+
 type backfillWorld struct {
 	jctx     *Context
 	om       *fakeOrgMembership

@@ -360,7 +360,8 @@ func main() {
 		// RP-3/RP-4 welcome emails wait for O&M's PUB-1 to name the realm the users moved to (RP-D27).
 		WithWorkspaceResolver(orgMembershipClient, envDuration("CONVERT_EMAIL_REALM_SWITCH_WAIT", service.DefaultRealmSwitchWait), 0).
 		WithRealmOwners(sysRealmRepo).
-		WithShardLoads(sysRealmRepo)
+		WithShardLoads(sysRealmRepo).
+		WithOrgMembership(orgMembershipClient) // I-23: register automation sub after every mintPlatformAutomation (§6.2.3.10)
 	lifecycleSvc := service.NewLifecycleService(
 		tenantRealmRepo, idempotencyRepo, keycloakAdmin, txRunner, sharedRealm,
 	).WithLogger(log).WithIdpConfigs(idpConfigRepo)

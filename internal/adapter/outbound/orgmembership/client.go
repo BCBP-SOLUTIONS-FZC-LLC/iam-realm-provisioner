@@ -7,6 +7,7 @@
 package orgmembership
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -171,6 +172,38 @@ func (c *Client) ListLapsedSubscriptions(ctx context.Context) ([]port.LapsedSubs
 type publicResolveResponse struct {
 	Found bool   `json:"found"`
 	Realm string `json:"realm"`
+}
+
+// SetAutomationPrincipalID calls O&M's I-23
+// PUT /api/v1/internal/tenants/:id/automation-principal to store the Keycloak
+// service-account user UUID (sub) so I-8 can return a synthetic projection
+// for automated callers (Option A, §6.2.3.10). Fail-open: callers log a
+// warning on error but must not block provisioning.
+func (c *Client) SetAutomationPrincipalID(ctx context.Context, tenantID, keycloakSub uuid.UUID) error {
+	url := fmt.Sprintf("%s/api/v1/internal/tenants/%s/automation-principal", c.baseURL, tenantID)
+	body, err := json.Marshal(map[string]string{"keycloak_sub": keycloakSub.String()})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, url, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-user-id", domain.SystemActorID)
+	req.Header.Set("x-tenant-id", tenantID.String())
+	req.Header.Set("x-tenant-roles", "iam-system")
+
+	resp, err := c.http.Do(req) //nolint:bodyclose // closed by httpx.CloseBody below
+	if err != nil {
+		return domain.NewError(domain.ErrOrgMembershipUnavailable, "org membership unavailable").WithDetails(map[string]any{"error": err.Error()})
+	}
+	defer httpx.CloseBody(c.log, resp.Body)
+
+	if resp.StatusCode == http.StatusNoContent {
+		return nil
+	}
+	return domain.NewError(domain.ErrOrgMembershipUnavailable, "set automation principal failed").WithDetails(map[string]any{"status": resp.StatusCode})
 }
 
 // ResolveWorkspaceRealm calls O&M's PUB-1

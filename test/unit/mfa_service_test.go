@@ -20,6 +20,10 @@ func (m *mockOrgMembershipClient) HasResidualMFARequirement(ctx context.Context,
 	return m.HasResidualFn(ctx, tenantID, userID)
 }
 
+func (m *mockOrgMembershipClient) SetAutomationPrincipalID(_ context.Context, _, _ uuid.UUID) error {
+	return nil
+}
+
 func newMfaTestService() (*service.MfaService, *mockKeycloakAdmin, *mockTenantRealmRepository, *mockOrgMembershipClient) {
 	kc := &mockKeycloakAdmin{}
 	realms := newMockTenantRealmRepository()
