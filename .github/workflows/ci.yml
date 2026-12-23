@@ -65,6 +65,14 @@ jobs:
     uses: ./.github/workflows/validate-quality.yml
     secrets: inherit
 
+  # ── OWASP Dependency-Check on go.mod, blocking at CVSS 7 (needs NVD_API_KEY);
+  # runs in parallel, same as commercial-billing's pattern. govulncheck
+  # (validate-quality) and Trivy stay the primary gates.
+  validate-dependencies:
+    name: Validate / Dependencies
+    uses: ./.github/workflows/validate-dependencies.yml
+    secrets: inherit
+
   # ── runs in parallel with validate-test + validate-quality ───────────────
   # Lints the Dockerfile as its first steps — a hadolint failure exits before
   # the expensive build ever starts, no separate job/job-minute needed.
@@ -313,7 +321,7 @@ jobs:
   push:
     name: Push image → GHCR
     runs-on: ubuntu-latest
-    needs: [validate-test, trivy, smoke, validate-quality]
+    needs: [validate-test, trivy, smoke, validate-quality, validate-dependencies]
     if: >-
       github.event_name == 'push' &&
       (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')

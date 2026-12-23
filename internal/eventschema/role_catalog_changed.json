@@ -1,0 +1,39 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "urn:bcbp:iam:catalog:RoleCatalogChanged",
+  "title": "RoleCatalogChanged",
+  "description": "Consumed from catalog-realm-q (ADR-0009 Option C). Signals that a Catalog role's requires_mfa flag or active state has changed.",
+  "type": "object",
+  "required": ["role_id", "name", "requires_mfa", "is_active", "change_type"],
+  "additionalProperties": true,
+  "properties": {
+    "role_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "The Catalog role UUID."
+    },
+    "tenant_id": {
+      "type": ["string", "null"],
+      "format": "uuid",
+      "description": "Null for platform-default roles; non-null for tenant custom roles."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The role name (e.g. director, tenant_admin)."
+    },
+    "requires_mfa": {
+      "type": "boolean",
+      "description": "Whether holding this role requires MFA."
+    },
+    "is_active": {
+      "type": "boolean",
+      "description": "False when the role has been retired."
+    },
+    "change_type": {
+      "type": "string",
+      "enum": ["created", "updated", "retired"],
+      "description": "The nature of the change."
+    }
+  }
+}

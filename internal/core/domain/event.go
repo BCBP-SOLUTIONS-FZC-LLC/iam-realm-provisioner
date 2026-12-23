@@ -44,8 +44,8 @@ const (
 	SignupTypeDirectPaid = "direct_paid"
 )
 
-// The 4 consumed event type names (§7.1) this service subscribes to across
-// its three inbound SQS queues.
+// The consumed event type names (§7.1) this service subscribes to across
+// its four inbound SQS queues.
 const (
 	EventDepartmentMembershipGranted      = "DepartmentMembershipGranted"
 	EventDepartmentMembershipLevelChanged = "DepartmentMembershipLevelChanged"
@@ -56,6 +56,11 @@ const (
 	// EventTenantReactivated but arrives on a different topic
 	// (billing.events -> billing-realm-q, source=billing) — RP-D13, no
 	// self-consumption since produced/consumed ride different topics.
+
+	// EventRoleCatalogChanged is consumed from catalog-realm-q (§5.10,
+	// ADR-0009 Option C): signals that a role's requires_mfa flag (or
+	// active/retired state) has changed in the Catalog service.
+	EventRoleCatalogChanged = "RoleCatalogChanged"
 )
 
 // Event is the input to port.EventPublisher.Enqueue — everything
@@ -198,20 +203,45 @@ type DepartmentMembershipLevelChangedPayload struct {
 }
 
 // TenantRoleGrantedPayload mirrors O&M's TenantRoleGrantedPayload.
+// Under ADR-0009 (Option C), O&M emits RoleID (uuid) in addition to RoleCode.
+// RoleCode is kept for backward compatibility; prefer RoleID for catalog
+// lookups when non-nil.
 type TenantRoleGrantedPayload struct {
 	UserID   uuid.UUID `json:"user_id"`
 	TenantID uuid.UUID `json:"tenant_id"`
-	RoleCode string    `json:"role_code"` // tenant_owner|tenant_admin|tender_admin
+	RoleID   uuid.UUID `json:"role_id"`   // ADR-0009: catalog role UUID
+	RoleCode string    `json:"role_code"` // kept for backward compat
 	ActorID  uuid.UUID `json:"actor_id"`
 }
 
 // TenantRoleRevokedPayload mirrors O&M's TenantRoleRevokedPayload.
+// Under ADR-0009 (Option C), O&M emits RoleID (uuid) in addition to RoleCode.
 type TenantRoleRevokedPayload struct {
 	UserID   uuid.UUID `json:"user_id"`
 	TenantID uuid.UUID `json:"tenant_id"`
-	RoleCode string    `json:"role_code"`
+	RoleID   uuid.UUID `json:"role_id"`   // ADR-0009: catalog role UUID
+	RoleCode string    `json:"role_code"` // kept for backward compat
 	ActorID  uuid.UUID `json:"actor_id"`
 }
+
+// RoleCatalogChangedPayload mirrors Catalog's RoleCatalogChanged payload
+// (§5.10, ADR-0009 Option C) — consumed from catalog-realm-q.
+// TenantID is nil for platform-default roles.
+type RoleCatalogChangedPayload struct {
+	RoleID      uuid.UUID  `json:"role_id"`
+	TenantID    *uuid.UUID `json:"tenant_id"`
+	Name        string     `json:"name"`
+	RequiresMFA bool       `json:"requires_mfa"`
+	IsActive    bool       `json:"is_active"`
+	ChangeType  string     `json:"change_type"` // created|updated|retired
+}
+
+// RoleCatalogChangeType values for RoleCatalogChangedPayload.ChangeType.
+const (
+	RoleCatalogChangeCreated = "created"
+	RoleCatalogChangeUpdated = "updated"
+	RoleCatalogChangeRetired = "retired"
+)
 
 // TrialStartedPayload mirrors O&M's TrialStartedPayload.
 type TrialStartedPayload struct {

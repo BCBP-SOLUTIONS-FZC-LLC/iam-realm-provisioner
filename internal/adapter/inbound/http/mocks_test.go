@@ -448,6 +448,14 @@ func (m *fakeOrgMembershipClient) SetAutomationPrincipalID(_ context.Context, _,
 	return nil
 }
 
+func (m *fakeOrgMembershipClient) ListMemberRoles(_ context.Context, _, _ uuid.UUID) ([]uuid.UUID, []string, error) {
+	return nil, nil, nil
+}
+
+func (m *fakeOrgMembershipClient) ListRoleHolders(_ context.Context, _, _ uuid.UUID) ([]uuid.UUID, error) {
+	return nil, nil
+}
+
 // ── fakeTokenServiceClient (§2.5, RP-17/RP-18). ──────────────────────────────
 
 type fakeTokenServiceClient struct {

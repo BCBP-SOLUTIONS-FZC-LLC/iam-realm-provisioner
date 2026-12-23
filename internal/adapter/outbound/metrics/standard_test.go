@@ -108,4 +108,12 @@ func exerciseEveryCollector() {
 	ConsumedSchemaViolationsTotal.WithLabelValues("billing", "TenantReactivated").Add(0)
 	ProcessedEventsDuplicates.WithLabelValues("tenant").Add(0)
 	DependencyRequestDuration.WithLabelValues("keycloak", "create_realm", "success").Observe(0.01)
+	DependencyRequestDuration.WithLabelValues("catalog", "get_role", "success").Observe(0.001)
+	// ADR-0009 Option C: catalog metrics
+	CatalogCacheHitsTotal.Add(0)
+	CatalogCacheInvalidationsTotal.Add(0)
+	CatalogRoleSyncTotal.WithLabelValues("updated", "tenant", "success").Add(0)
+	CatalogRoleSyncTotal.WithLabelValues("updated", "platform", "success").Add(0)
+	CatalogRoleSyncTotal.WithLabelValues("retired", "tenant", "success").Add(0)
+	CatalogRoleSyncTotal.WithLabelValues("retired", "platform", "failure").Add(0)
 }

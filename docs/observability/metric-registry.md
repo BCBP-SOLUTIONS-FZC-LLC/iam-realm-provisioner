@@ -8,7 +8,7 @@ Every series carries the centrally injected const labels `domain` (`iam`), `serv
 
 ## Tier 1: platform-shared metrics (emitted by the platform libraries)
 
-This service does not construct these, with one exception: it builds `platform_dependency_request_seconds` from its registry entry (`gincommon.NewSharedHistogramVec`, `internal/adapter/outbound/metrics/metrics.go`) because it records its Keycloak Admin API calls into it (`dependency="keycloak"`); platform-events adopts that collector for its SNS/SQS/codec calls. Everything else is recorded by the libraries on the shared registry (`gincommon.MetricsRegisterer()`).
+This service does not construct these, with one exception: it builds `platform_dependency_request_seconds` from its registry entry (`gincommon.NewSharedHistogramVec`, `internal/adapter/outbound/metrics/metrics.go`) because it records its Keycloak Admin API calls into it (`dependency="keycloak"`) and its Catalog/Admin Config service calls (`dependency="catalog"`, `operation="get_role"`, ADR-0009 Option C); platform-events adopts that collector for its SNS/SQS/codec calls. Everything else is recorded by the libraries on the shared registry (`gincommon.MetricsRegisterer()`).
 
 | Metric | Emitted by | Type | Status | Labels | Meaning |
 |---|---|---|---|---|---|
@@ -67,6 +67,9 @@ Registered for the `iam` domain but not emitted by this service: `iam_auth_event
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
 | `iam_realm_provisioner_admin_token_refresh_total` | counter | `trigger` | Keycloak admin token refreshes by trigger (proactive\|401). |
+| `iam_realm_provisioner_catalog_cache_hits_total` | counter | - | GetRole calls served from the in-process 60 s TTL cache — no HTTP call made to CAT-I3 (ADR-0009 Option C). |
+| `iam_realm_provisioner_catalog_cache_invalidations_total` | counter | - | Cache invalidations triggered by RoleCatalogChanged events before the fan-out, forcing the next GetRole to re-fetch from CAT-I3 (ADR-0009 Option C). |
+| `iam_realm_provisioner_catalog_role_sync_total` | counter | `change_type`, `scope`, `result` | RoleCatalogChanged event fan-out outcomes by change_type (updated\|retired), scope (tenant\|platform) and result (success\|failure). One count per event handled, not per user synced (ADR-0009 Option C). |
 | `iam_realm_provisioner_compensation_total` | counter | `op`, `result` | Compensating teardown outcomes by op (delete_realm\|delete_service_account_client) and result (success\|failure). |
 | `iam_realm_provisioner_consumed_schema_violations_total` | counter | `consumer`, `event_type` | Inbound deliveries rejected before the handler because the payload failed its consumed-message schema (forwarded straight to -dlq on first delivery), by consumer and event type — any nonzero rate means a producer contract break. |
 | `iam_realm_provisioner_idempotency_replay_total` | counter | `kind` | Provisioning requests served from idempotency ledger replay (not fresh execution), by kind. |

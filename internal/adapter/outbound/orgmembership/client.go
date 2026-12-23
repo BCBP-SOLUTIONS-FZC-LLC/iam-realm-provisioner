@@ -25,8 +25,11 @@ import (
 // membershipProjection is the subset of O&M's I-8 MembershipProjection this
 // client reads (§18.3 cross-check against iam-org-membership's
 // AuthZService.MembershipProjection).
+// Under ADR-0009 (Option C), O&M's I-8 response includes RoleIDs alongside
+// the existing Roles (names) field.
 type membershipProjection struct {
-	Roles       []string `json:"roles"`
+	Roles       []string    `json:"roles"`
+	RoleIDs     []uuid.UUID `json:"role_ids"` // ADR-0009: catalog role UUIDs
 	Departments []struct {
 		Level string `json:"role_level"`
 	} `json:"departments"`
@@ -53,40 +56,18 @@ func New(baseURL string, timeout time.Duration, log port.Logger) *Client {
 	return &Client{baseURL: baseURL, http: httpx.NewClient(timeout), log: log}
 }
 
-// HasResidualMFARequirement calls O&M's I-8
-// GET /api/v1/internal/users/:id/memberships?tenant_id=<uuid> and reports
-// whether userID still holds a role or department level in the MFA-required
-// set (domain.MFARequiringTenantRole / MFARequiringDeptLevel, RP-D35).
+// HasResidualMFARequirement calls O&M's I-8 and reports whether userID still
+// holds a role or department level in the hardcoded MFA-required set
+// (domain.MFARequiringTenantRole / MFARequiringDeptLevel, RP-D35). Kept for
+// callers that have not yet adopted the catalog-based check; under ADR-0009
+// prefer ListMemberRoles + CatalogClient.GetRole.
 func (c *Client) HasResidualMFARequirement(ctx context.Context, tenantID, userID uuid.UUID) (bool, error) {
-	url := fmt.Sprintf("%s/api/v1/internal/users/%s/memberships?tenant_id=%s", c.baseURL, userID, tenantID)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
+	proj, err := c.fetchMembership(ctx, tenantID, userID)
 	if err != nil {
 		return false, err
 	}
-	req.Header.Set("x-user-id", domain.SystemActorID)
-	req.Header.Set("x-tenant-id", tenantID.String())
-	req.Header.Set("x-tenant-roles", "iam-system")
-
-	resp, err := c.http.Do(req) //nolint:bodyclose // closed via the shared httpx.CloseBody helper below, which the linter's cross-package analysis doesn't trace
-	if err != nil {
-		return false, domain.NewError(domain.ErrOrgMembershipUnavailable, "org membership unavailable").WithDetails(map[string]any{"error": err.Error()})
-	}
-	defer httpx.CloseBody(c.log, resp.Body)
-
-	if resp.StatusCode == http.StatusNotFound {
-		// No active membership at all — no residual requirement.
-		return false, nil
-	}
-	if resp.StatusCode >= 500 {
-		return false, domain.NewError(domain.ErrOrgMembershipUnavailable, "org membership unavailable").WithDetails(map[string]any{"status": resp.StatusCode})
-	}
-	if resp.StatusCode >= 300 {
-		return false, fmt.Errorf("orgmembership: unexpected status %d from I-8", resp.StatusCode)
-	}
-
-	var proj membershipProjection
-	if err := json.NewDecoder(resp.Body).Decode(&proj); err != nil {
-		return false, fmt.Errorf("orgmembership: decode I-8 response: %w", err)
+	if proj == nil {
+		return false, nil // no active membership — no residual requirement
 	}
 	for _, r := range proj.Roles {
 		if domain.MFARequiringTenantRole(r) {
@@ -99,6 +80,107 @@ func (c *Client) HasResidualMFARequirement(ctx context.Context, tenantID, userID
 		}
 	}
 	return false, nil
+}
+
+// fetchMembership is the shared I-8 caller used by HasResidualMFARequirement
+// and ListMemberRoles.
+func (c *Client) fetchMembership(ctx context.Context, tenantID, userID uuid.UUID) (*membershipProjection, error) {
+	url := fmt.Sprintf("%s/api/v1/internal/users/%s/memberships?tenant_id=%s", c.baseURL, userID, tenantID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("x-user-id", domain.SystemActorID)
+	req.Header.Set("x-tenant-id", tenantID.String())
+	req.Header.Set("x-tenant-roles", "iam-system")
+
+	resp, err := c.http.Do(req) //nolint:bodyclose // closed via the shared httpx.CloseBody helper below
+	if err != nil {
+		return nil, domain.NewError(domain.ErrOrgMembershipUnavailable, "org membership unavailable").WithDetails(map[string]any{"error": err.Error()})
+	}
+	defer httpx.CloseBody(c.log, resp.Body)
+
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, nil // no active membership
+	}
+	if resp.StatusCode >= 500 {
+		return nil, domain.NewError(domain.ErrOrgMembershipUnavailable, "org membership unavailable").WithDetails(map[string]any{"status": resp.StatusCode})
+	}
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("orgmembership: unexpected status %d from I-8", resp.StatusCode)
+	}
+	var proj membershipProjection
+	if err := json.NewDecoder(resp.Body).Decode(&proj); err != nil {
+		return nil, fmt.Errorf("orgmembership: decode I-8 response: %w", err)
+	}
+	return &proj, nil
+}
+
+// ListMemberRoles calls O&M's I-8 and returns the user's remaining role IDs
+// (ADR-0009 field) and department levels, for the revoke-path MFA check
+// under Option C.
+func (c *Client) ListMemberRoles(ctx context.Context, tenantID, userID uuid.UUID) ([]uuid.UUID, []string, error) {
+	proj, err := c.fetchMembership(ctx, tenantID, userID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if proj == nil {
+		return nil, nil, nil
+	}
+	levels := make([]string, 0, len(proj.Departments))
+	for _, d := range proj.Departments {
+		levels = append(levels, d.Level)
+	}
+	return proj.RoleIDs, levels, nil
+}
+
+// roleHoldersResponse is the subset of O&M's member-list response that
+// this client reads.
+type roleHoldersResponse struct {
+	Members []struct {
+		UserID uuid.UUID `json:"user_id"`
+	} `json:"members"`
+}
+
+// ListRoleHolders calls O&M's
+// GET /api/v1/internal/tenants/:id/members?role_id=<uuid>
+// and returns the Keycloak user IDs of all current holders of roleID in
+// tenantID (ADR-0009 Option C).
+func (c *Client) ListRoleHolders(ctx context.Context, tenantID, roleID uuid.UUID) ([]uuid.UUID, error) {
+	url := fmt.Sprintf("%s/api/v1/internal/tenants/%s/members?role_id=%s", c.baseURL, tenantID, roleID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("x-user-id", domain.SystemActorID)
+	req.Header.Set("x-tenant-id", tenantID.String())
+	req.Header.Set("x-tenant-roles", "iam-system")
+
+	resp, err := c.http.Do(req) //nolint:bodyclose // closed via the shared httpx.CloseBody helper below
+	if err != nil {
+		return nil, domain.NewError(domain.ErrOrgMembershipUnavailable, "org membership unavailable").WithDetails(map[string]any{"error": err.Error()})
+	}
+	defer httpx.CloseBody(c.log, resp.Body)
+
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, nil // no members with this role
+	}
+	if resp.StatusCode >= 500 {
+		return nil, domain.NewError(domain.ErrOrgMembershipUnavailable, "org membership unavailable").WithDetails(map[string]any{"status": resp.StatusCode})
+	}
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("orgmembership: unexpected status %d from member-list", resp.StatusCode)
+	}
+
+	var body roleHoldersResponse
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return nil, fmt.Errorf("orgmembership: decode member-list response: %w", err)
+	}
+	ids := make([]uuid.UUID, len(body.Members))
+	for i, m := range body.Members {
+		ids[i] = m.UserID
+	}
+	return ids, nil
 }
 
 // subscriptionLapseItem mirrors O&M's I-16 SubscriptionLapseItem DTO

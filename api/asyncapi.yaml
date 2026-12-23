@@ -14,10 +14,11 @@ info:
     TenantCreated/TrialStarted there — the two producers never collide on
     schema names (RP-D5).
 
-    It consumes three SQS queues:
-      membership-realm-q  ← iam.membership.events (O&M)  — MFA-role sync
-      tenant-realm-q       ← iam.tenant.events (O&M)       — trial timer record
-      billing-realm-q      ← billing.events (Billing)      — reactivation
+    It consumes four SQS queues:
+      membership-realm-q  ← iam.membership.events (O&M)       — MFA-role sync
+      tenant-realm-q       ← iam.tenant.events (O&M)           — trial timer record
+      billing-realm-q      ← billing.events (Billing)          — reactivation
+      catalog-realm-q      ← iam.catalog.events (Catalog)      — dynamic MFA rules (ADR-0009 Option C)
 
     Downstream consumers of iam.tenant.events (Commercial domain, CD-26):
     These queues are subscribed to the shared iam-tenant-events SNS topic by
@@ -126,6 +127,18 @@ servers:
       Queue: billing-realm-q  |  DLQ: billing-realm-q-dlq  (maxReceiveCount=5)
       SNS subscription filter: EventType IN [TenantReactivated]
       Source topic: billing.events (Billing Service).
+
+  sqsCatalogRealm:
+    host: "sqs.ap-south-1.amazonaws.com"
+    protocol: sqs
+    description: |
+      Queue: catalog-realm-q  |  DLQ: catalog-realm-q-dlq  (maxReceiveCount=5)
+      SNS subscription filter: EventType IN [RoleCatalogChanged]
+      Source topic: iam.catalog.events (Catalog / Admin Config Service).
+      ADR-0009 Option C: drives dynamic MFA-rule evaluation. Payload
+      change_type ∈ {created, updated, retired}; scope = tenant when
+      tenant_id is set, platform when null. The consumer fans out
+      SyncRequiresMfa to all current role holders via O&M's member-list.
 
   # ── Downstream Commercial consumers of iam.tenant.events (CD-26) ─────────
   # These queues are owned by Commercial domain services and subscribe to the
@@ -248,8 +261,32 @@ channels:
       dedicated realm only if it had reached `suspended`; otherwise a no-op
       (still recorded in processed_events).
     messages:
-      BillingTenantReactivated:
+      # Key = envelope `type` field value (TenantReactivated) so the channel
+      # message name matches what platform-events' schema validator looks up
+      # via ConsumedByConsumer["billing"]["TenantReactivated"] (RP-D13).
+      # The $ref points to the billing-specific component to distinguish it
+      # from this service's own produced TenantReactivated (RP-D13).
+      TenantReactivated:
         $ref: '#/components/messages/BillingTenantReactivated'
+
+  catalogRealmQueue:
+    address: "catalog-realm-q"
+    servers:
+      - $ref: '#/servers/sqsCatalogRealm'
+    description: |
+      Drives CatalogConsumer — dynamic MFA-rule evaluation under ADR-0009
+      (Option C). On `updated` or `retired` change_type the consumer fetches
+      all current holders of the role from O&M (ListRoleHolders), invalidates
+      the in-process 60 s role cache, and calls SyncRequiresMfa for each
+      holder with the event's requires_mfa value. For platform-default roles
+      (tenant_id = null) the fan-out sweeps all live tenant realms via
+      keyset-paged ListLiveRealms; for tenant-scoped roles only that tenant
+      is affected. `created` is a no-op (no current holders yet). The event
+      is deduped through processed_events (consumer="catalog") and schema-
+      validated against internal/eventschema/role_catalog_changed.json.
+    messages:
+      RoleCatalogChanged:
+        $ref: '#/components/messages/RoleCatalogChanged'
 
 operations:
   sendTenantIdentityProvisioned:
@@ -356,7 +393,18 @@ operations:
       $ref: '#/channels/billingRealmQueue'
     summary: Consume Billing's TenantReactivated to re-enable a suspended dedicated realm (§8.11).
     messages:
-      - $ref: '#/channels/billingRealmQueue/messages/BillingTenantReactivated'
+      - $ref: '#/channels/billingRealmQueue/messages/TenantReactivated'
+
+  receiveRoleCatalogChanged:
+    action: receive
+    channel:
+      $ref: '#/channels/catalogRealmQueue'
+    summary: >-
+      Consume Catalog's RoleCatalogChanged (ADR-0009 Option C) to sync
+      requires-mfa for all holders of the changed role. Fan-out is O&M
+      member-list per tenant; platform-default roles sweep all live realms.
+    messages:
+      - $ref: '#/channels/catalogRealmQueue/messages/RoleCatalogChanged'
 
 components:
   securitySchemes:
@@ -380,16 +428,17 @@ components:
       name: consumed
       description: |
         This service is the consumer, not the producer. Per §7.1, this
-        service subscribes to three inbound queues: membership-realm-q
+        service subscribes to four inbound queues: membership-realm-q
         (O&M's department/tenant-role events, MFA sync), tenant-realm-q
-        (O&M's TrialStarted, trial timer record), and billing-realm-q
+        (O&M's TrialStarted, trial timer record), billing-realm-q
         (Billing's TenantReactivated, reactivation) — RP-D13 notes this
         service's own produced TenantReactivated rides a different topic, so
-        there is no self-consumption. Canonical schema ownership for
-        anything tagged consumed sits with the producing service's own
-        AsyncAPI spec, not this file — treat these definitions as this
-        service's consumer-side documentation, kept in sync with upstream,
-        not as the source of truth.
+        there is no self-consumption — and catalog-realm-q (Catalog's
+        RoleCatalogChanged, ADR-0009 Option C dynamic MFA rules). Canonical
+        schema ownership for anything tagged consumed sits with the producing
+        service's own AsyncAPI spec, not this file — treat these definitions
+        as this service's consumer-side documentation, kept in sync with
+        upstream, not as the source of truth.
 
   messageTraits:
     glueWireFormat:
@@ -550,6 +599,23 @@ components:
       payload:
         $ref: '#/components/schemas/BillingTenantReactivatedPayload'
 
+    RoleCatalogChanged:
+      title: RoleCatalogChanged
+      description: >-
+        Consumed only — Catalog / Admin Config Service owns this schema
+        (ADR-0009 Option C). Published on iam.catalog.events. Signals that a
+        role's requires_mfa flag or active/retired state changed.
+        change_type ∈ {created, updated, retired}. tenant_id is null for
+        platform-default roles and non-null for tenant custom roles.
+        This service uses it to fan out SyncRequiresMfa to all current
+        holders of the changed role (CatalogConsumer, catalog-realm-q).
+      tags:
+        - $ref: '#/components/tags/consumed'
+      traits:
+        - $ref: '#/components/messageTraits/glueWireFormat'
+      payload:
+        $ref: '#/components/schemas/RoleCatalogChangedPayload'
+
   schemas:
     EventEnvelopeBase:
       type: object
@@ -694,21 +760,28 @@ components:
     TenantRoleGrantedPayload:
       type: object
       additionalProperties: true
-      required: [user_id, tenant_id, role_code, actor_id]
+      # ADR-0009 (Option C): O&M now emits role_id (uuid) alongside role_code.
+      # role_id is used by this service's catalog lookup (requires_mfa flag).
+      # role_code is kept in the required list for backward compat; role_id
+      # is optional so pre-Option-C events (role_id absent/nil) still validate.
+      required: [user_id, tenant_id, actor_id]
       properties:
         user_id: { type: string, format: uuid }
         tenant_id: { type: string, format: uuid }
-        role_code: { type: string, enum: [tenant_owner, tenant_admin, tender_admin] }
+        role_id: { type: string, format: uuid, description: "ADR-0009: Catalog role UUID — used for requires_mfa lookup." }
+        role_code: { type: string, description: "Role name (backward compat; dynamic under ADR-0009, not an enum)." }
         actor_id: { type: string, format: uuid }
 
     TenantRoleRevokedPayload:
       type: object
       additionalProperties: true
-      required: [user_id, tenant_id, role_code, actor_id]
+      # ADR-0009 (Option C): same role_id addition as TenantRoleGrantedPayload.
+      required: [user_id, tenant_id, actor_id]
       properties:
         user_id: { type: string, format: uuid }
         tenant_id: { type: string, format: uuid }
-        role_code: { type: string, enum: [tenant_owner, tenant_admin, tender_admin] }
+        role_id: { type: string, format: uuid, description: "ADR-0009: Catalog role UUID — used for requires_mfa revoke check." }
+        role_code: { type: string, description: "Role name (backward compat; dynamic under ADR-0009, not an enum)." }
         actor_id: { type: string, format: uuid }
 
     TrialStartedPayload:
@@ -738,3 +811,37 @@ components:
         tenant_id: { type: string, format: uuid }
         source: { type: string, description: 'Expected "billing" (RP-D13); not enforced — see above.' }
         reason: { type: string }
+
+    RoleCatalogChangedPayload:
+      type: object
+      additionalProperties: true
+      description: |
+        Catalog / Admin Config Service owns this schema (ADR-0009 Option C).
+        Consumed on catalog-realm-q to sync requires-mfa across all holders
+        of the changed role. This service's consumer-side copy of the
+        producer's contract — treat the Catalog service's AsyncAPI spec as
+        the source of truth.
+      required: [role_id, name, requires_mfa, is_active, change_type]
+      properties:
+        role_id:
+          type: string
+          format: uuid
+          description: Catalog role UUID.
+        tenant_id:
+          type: string
+          format: uuid
+          description: "Omitted or null for platform-default roles; present for tenant custom roles."
+        name:
+          type: string
+          minLength: 1
+          description: "Role name (e.g. director, tenant_admin)."
+        requires_mfa:
+          type: boolean
+          description: Whether holding this role requires MFA.
+        is_active:
+          type: boolean
+          description: False when the role has been retired.
+        change_type:
+          type: string
+          enum: [created, updated, retired]
+          description: The nature of the change.

@@ -470,3 +470,218 @@ func TestResolveWorkspaceRealm(t *testing.T) {
 		})
 	}
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ListMemberRoles (ADR-0009 Option C) — calls I-8 and returns role IDs + dept
+// levels from the updated projection.
+// ─────────────────────────────────────────────────────────────────────────────
+
+func TestListMemberRoles_ReturnsRoleIDsAndDeptLevels(t *testing.T) {
+	tenantID, userID := uuid.New(), uuid.New()
+	roleID1, roleID2 := uuid.New(), uuid.New()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprintf(w, `{
+			"roles":["director","managing_director"],
+			"role_ids":["%s","%s"],
+			"departments":[{"role_level":"approver"},{"role_level":"reviewer"}]
+		}`, roleID1, roleID2)
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, 5*time.Second, noopLogger{})
+	roleIDs, deptLevels, err := c.ListMemberRoles(context.Background(), tenantID, userID)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []uuid.UUID{roleID1, roleID2}, roleIDs)
+	assert.ElementsMatch(t, []string{"approver", "reviewer"}, deptLevels)
+}
+
+func TestListMemberRoles_404_ReturnsEmptySlices(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, 5*time.Second, noopLogger{})
+	roleIDs, deptLevels, err := c.ListMemberRoles(context.Background(), uuid.New(), uuid.New())
+	require.NoError(t, err)
+	assert.Empty(t, roleIDs)
+	assert.Empty(t, deptLevels)
+}
+
+func TestListMemberRoles_5xx_ReturnsOrgMembershipUnavailable(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, 5*time.Second, noopLogger{})
+	_, _, err := c.ListMemberRoles(context.Background(), uuid.New(), uuid.New())
+	require.Error(t, err)
+	var domErr *domain.Error
+	require.ErrorAs(t, err, &domErr)
+	assert.Equal(t, domain.ErrOrgMembershipUnavailable, domErr.Code)
+}
+
+func TestListMemberRoles_TransportError_ReturnsOrgMembershipUnavailable(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	srv.Close()
+
+	c := New(srv.URL, 5*time.Second, noopLogger{})
+	_, _, err := c.ListMemberRoles(context.Background(), uuid.New(), uuid.New())
+	require.Error(t, err)
+	var domErr *domain.Error
+	require.ErrorAs(t, err, &domErr)
+	assert.Equal(t, domain.ErrOrgMembershipUnavailable, domErr.Code)
+}
+
+func TestListMemberRoles_EmptyRoleIDs_ReturnsNil(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		// Old-format I-8 response without role_ids field (pre-ADR-0009)
+		_, _ = io.WriteString(w, `{"roles":["tenant_owner"],"departments":[]}`)
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, 5*time.Second, noopLogger{})
+	roleIDs, deptLevels, err := c.ListMemberRoles(context.Background(), uuid.New(), uuid.New())
+	require.NoError(t, err)
+	assert.Empty(t, roleIDs, "pre-ADR-0009 responses without role_ids must decode as empty")
+	assert.Empty(t, deptLevels)
+}
+
+func TestListMemberRoles_Unexpected3xx_ReturnsPlainError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, 5*time.Second, noopLogger{})
+	_, _, err := c.ListMemberRoles(context.Background(), uuid.New(), uuid.New())
+	require.Error(t, err)
+	var domErr *domain.Error
+	assert.NotErrorAs(t, err, &domErr)
+	assert.Contains(t, err.Error(), "unexpected status 302")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ListRoleHolders (ADR-0009 Option C) — returns Keycloak user IDs of all
+// current holders of a role in a given tenant.
+// ─────────────────────────────────────────────────────────────────────────────
+
+func TestListRoleHolders_RequestShapeAndHeaders(t *testing.T) {
+	tenantID, roleID := uuid.New(), uuid.New()
+	var gotPath, gotQuery string
+	var gotHeaders http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotQuery = r.URL.RawQuery
+		gotHeaders = r.Header.Clone()
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"members":[]}`)
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, 5*time.Second, noopLogger{})
+	_, err := c.ListRoleHolders(context.Background(), tenantID, roleID)
+	require.NoError(t, err)
+
+	assert.Equal(t, fmt.Sprintf("/api/v1/internal/tenants/%s/members", tenantID), gotPath)
+	assert.Equal(t, fmt.Sprintf("role_id=%s", roleID), gotQuery)
+	assert.Equal(t, domain.SystemActorID, gotHeaders.Get("x-user-id"))
+	assert.Equal(t, tenantID.String(), gotHeaders.Get("x-tenant-id"))
+	assert.Equal(t, "iam-system", gotHeaders.Get("x-tenant-roles"))
+}
+
+func TestListRoleHolders_ReturnsUserIDs(t *testing.T) {
+	user1, user2 := uuid.New(), uuid.New()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprintf(w, `{"members":[{"user_id":"%s"},{"user_id":"%s"}]}`, user1, user2)
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, 5*time.Second, noopLogger{})
+	holders, err := c.ListRoleHolders(context.Background(), uuid.New(), uuid.New())
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []uuid.UUID{user1, user2}, holders)
+}
+
+func TestListRoleHolders_EmptyMembers_ReturnsNilSlice(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"members":[]}`)
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, 5*time.Second, noopLogger{})
+	holders, err := c.ListRoleHolders(context.Background(), uuid.New(), uuid.New())
+	require.NoError(t, err)
+	assert.Empty(t, holders)
+}
+
+func TestListRoleHolders_404_ReturnsNil(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, 5*time.Second, noopLogger{})
+	holders, err := c.ListRoleHolders(context.Background(), uuid.New(), uuid.New())
+	require.NoError(t, err)
+	assert.Nil(t, holders, "404 means no current holders — not an error")
+}
+
+func TestListRoleHolders_5xx_ReturnsOrgMembershipUnavailable(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, 5*time.Second, noopLogger{})
+	_, err := c.ListRoleHolders(context.Background(), uuid.New(), uuid.New())
+	require.Error(t, err)
+	var domErr *domain.Error
+	require.ErrorAs(t, err, &domErr)
+	assert.Equal(t, domain.ErrOrgMembershipUnavailable, domErr.Code)
+	assert.Equal(t, 503, domErr.Status())
+}
+
+func TestListRoleHolders_TransportError_ReturnsOrgMembershipUnavailable(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	srv.Close()
+
+	c := New(srv.URL, 5*time.Second, noopLogger{})
+	_, err := c.ListRoleHolders(context.Background(), uuid.New(), uuid.New())
+	require.Error(t, err)
+	var domErr *domain.Error
+	require.ErrorAs(t, err, &domErr)
+	assert.Equal(t, domain.ErrOrgMembershipUnavailable, domErr.Code)
+}
+
+func TestListRoleHolders_MalformedJSON_ReturnsDecodeError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `not-json`)
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, 5*time.Second, noopLogger{})
+	_, err := c.ListRoleHolders(context.Background(), uuid.New(), uuid.New())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "decode member-list response")
+}
+
+func TestListRoleHolders_Unexpected3xx_ReturnsPlainError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, 5*time.Second, noopLogger{})
+	_, err := c.ListRoleHolders(context.Background(), uuid.New(), uuid.New())
+	require.Error(t, err)
+	var domErr *domain.Error
+	assert.NotErrorAs(t, err, &domErr)
+	assert.Contains(t, err.Error(), "unexpected status 307")
+}

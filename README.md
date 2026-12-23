@@ -147,18 +147,19 @@ iam-realm-provisioner/
 │   │   ├── domain/                    # Entities, value objects, ErrorCode taxonomy (§17), event payload structs — no deps beyond google/uuid
 │   │   ├── port/                      # KeycloakAdmin (RP-INV-1's sole seam, incl. §2.5 service-account methods), repositories, IdempotencyStore, Inbox/InboxPruner (platform-events inbox), OpenBaoClient, OrgMembershipClient, ObjectStore, SubscriptionLapseReader, TokenServiceClient
 │   │   └── service/                   # ProvisioningService, LifecycleService, IdpService, RealmConfigService, MfaService
-│   ├── eventschema/                   # Embedded JSON Schema draft-07: 9 produced + 6 consumed, + asyncapi_drift_test.go
+│   ├── eventschema/                   # Embedded JSON Schema draft-07: 9 produced + 7 consumed (incl. role_catalog_changed.json), + asyncapi_drift_test.go (produced + consumed drift gates)
 │   └── adapter/
 │       ├── inbound/
 │       │   ├── http/                  # Gin handlers (RP-1..RP-17), DTOs, middleware, router.go, /asyncapi
-│       │   ├── consumer/              # 3 SQS consumers: membership-realm-q, tenant-realm-q, billing-realm-q
+│       │   ├── consumer/              # 4 SQS consumers: membership-realm-q, tenant-realm-q, billing-realm-q, catalog-realm-q (ADR-0009 Option C)
 │       │   └── sqspipeline/           # Builds the consumers from platform-events: per-queue config, DLQ forwarding, RequireDLQ, consumed-schema validation
 │       └── outbound/
 │           ├── keycloak/              # gocloak-backed KeycloakAdmin — RP-INV-1's ONLY implementation
 │           ├── postgres/              # Repository impls (incl. inbox, retention, pending audit entries via platform-audit's Enqueuer) + single consolidated 000000_initial_schema migration + platform-audit's as-built adoption (migrate.go)
 │           ├── eventbus/              # Outbox publisher (single topic iam-tenant-events) + Glue (version by definition)/GlueDecode/Noop/Validating codecs
 │           ├── openbao/               # KV v2 client, Kubernetes-auth (pod ServiceAccount → OpenBao role → policy)
-│           ├── orgmembership/         # HTTP client for O&M's I-8 residual-MFA check + I-16 subscription-lapse poll (RP-C3)
+│           ├── catalog/               # HTTP client for CAT-I3 (ADR-0009 Option C): GetRole with 60 s TTL cache + catalog.get_role span
+│           ├── orgmembership/         # HTTP client for O&M's I-8 (HasResidualMFARequirement, ListMemberRoles, ListRoleHolders), I-16, I-23, PUB-1
 │           ├── tokenservice/          # HTTP client for Token Service's TS-1/TS-3/TS-4 handshake (§2.5, RP-17/RP-18), TS-2 (RP-3) and TS-7 (orphaned-signup-reap)
 │           ├── s3/                    # Realm-export object store (offboarding, RP-EVT-4)
 │           ├── httpx/                 # Shared instrumented http.RoundTripper (traceparent injection) + CloseBody helper
@@ -201,7 +202,7 @@ RLS-6 (no non-`SET LOCAL` write to `app.tenant_id`) is checked separately, inlin
 |---|---|---|
 | **Primary store** | PostgreSQL, database `provisioner` on shared RDS (Multi-AZ, PgBouncer transaction pooling in prod) | `FORCE ROW LEVEL SECURITY` on the 6 tenant-scoped tables; GUC `app.tenant_id` bound transaction-locally |
 | **Events** | AWS SNS + transactional outbox (`platform-events`) | One topic, `iam-tenant-events` — **not** a `RoutingPublisher`; this service is a co-producer with Org & Membership, disjoint event names |
-| **Inbound queues** | AWS SQS, 3 queues | `membership-realm-q`, `tenant-realm-q`, `billing-realm-q`, each with its own `-dlq` (`maxReceiveCount=5`), dedup via platform-events' `pkg/inbox` over `processed_events`. Built by `internal/adapter/inbound/sqspipeline` from the library's env contract (`eventcfg.LoadSQS`); `RequireDLQ` fails startup for a queue with no RedrivePolicy. Every message: Glue header stripped (library `GlueDecodeCodec`) → counted → payload validated against the consumer's own consumed-message schema (a violation goes straight to `-dlq` on its first delivery) → handler; a persistently failing message is forwarded to `-dlq` by platform-events on its 5th delivery |
+| **Inbound queues** | AWS SQS, 4 queues | `membership-realm-q`, `tenant-realm-q`, `billing-realm-q`, `catalog-realm-q` (ADR-0009 Option C, optional — disabled when `SQS_CATALOG_REALM_QUEUE_URL` is unset), each with its own `-dlq` (`maxReceiveCount=5`), dedup via platform-events' `pkg/inbox` over `processed_events`. Built by `internal/adapter/inbound/sqspipeline` from the library's env contract (`eventcfg.LoadSQS`); `RequireDLQ` fails startup for a queue with no RedrivePolicy. Every message: Glue header stripped (library `GlueDecodeCodec`) → counted → payload validated against the consumer's own consumed-message schema (a violation goes straight to `-dlq` on its first delivery) → handler; a persistently failing message is forwarded to `-dlq` by platform-events on its 5th delivery |
 | **Secrets** | OpenBao KV v2 | Per-tenant IdP secrets at `secret/data/iam/realm-provisioner/idp/<tenant_id>/<idp_alias>`; Kubernetes auth (pod ServiceAccount token → role → policy) |
 | **Realm exports** | AWS S3 (KMS-encrypted) | Offboarding — export-before-delete invariant (RP-EVT-4) |
 | **Admin-token cache** | In-process, single-flight | LLD §6.2 specifies a shared Valkey tier (`rp:kcadmin:token`); not implemented in this repo — correctness unaffected, only the token-endpoint call rate rises per replica (RP-D4) |
@@ -210,9 +211,10 @@ RLS-6 (no non-`SET LOCAL` write to `app.tenant_id`) is checked separately, inlin
 
 | Library | Version | Purpose |
 |---|---|---|
-| `platform-gincommon/v2` | v2.7.0 | HTTP middleware (incl. `RequestTimeout`), RFC 9457 Problem Details (`pkg/problem`, `gincommon.AbortWithProblem`), Zap logging, OTel tracing (`InitTracingWithConfig`, `NewSpanTracer`), Prometheus metrics (`MetricsHandler`, Observability Standard identity) |
-| `platform-events/v2` | v2.3.0 | Transactional outbox (`eventcfg.LoadOutbox`), SNS publisher, SQS consumers (`eventcfg.LoadSQS`, DLQ forwarding), `pkg/inbox` dedup |
-| `platform-pgcommon/v2` | v2.0.2 | pgx/v5 pool, RLS GUC injection, per-tx statement timeout, migrations, error classifiers (`IsConnectionException`/`IsInsufficientResources`/`IsOperatorIntervention`/`IsSystemError`/`IsPoolClosed`) |
+| `platform-gincommon/v2` | v2.13.0 | HTTP middleware (incl. `RequestTimeout`), RFC 9457 Problem Details (`pkg/problem`, `gincommon.AbortWithProblem`), Zap logging, OTel tracing (`InitTracingWithConfig`, `NewSpanTracer`), Prometheus metrics (`MetricsHandler`, Observability Standard identity) |
+| `platform-events/v2` | v2.7.0 | Transactional outbox (`eventcfg.LoadOutbox`), SNS publisher, SQS consumers (`eventcfg.LoadSQS`, DLQ forwarding, retry backoff), `pkg/inbox` dedup |
+| `platform-pgcommon/v2` | v2.2.1 | pgx/v5 pool, RLS GUC injection, per-tx statement timeout, migrations, error classifiers (`IsConnectionException`/`IsInsufficientResources`/`IsOperatorIntervention`/`IsSystemError`/`IsPoolClosed`) |
+| `platform-audit` | v0.1.4 | Audit outbox (`auditoutbox.Runner`), `AdoptAsBuilt`/`ApplySchema`, operator helpers (list/requeue/discard) |
 | `Nerzal/gocloak/v15` | v15.1.0 | Keycloak Admin API client — used **only** inside `internal/adapter/outbound/keycloak/` (RP-INV-1) |
 
 ---
@@ -559,7 +561,7 @@ make docker-up   # Postgres + Floci (4572) + Floci UI (4504) + Keycloak + OpenBa
 
 The four fan-out queues mirror LLD §7.4's "Outbound — `iam.tenant.events` via the outbox" consumer mapping exactly — in production each belongs to its real consumer (O&M, Audit, Notification, AuthZ Enrichment), which is why this service never owns one itself; provisioning them locally (the same approach `iam-org-membership`'s `init-floci.sh` takes for its own topics) lets a developer observe the full fan-out for any of this service's 9 produced events without standing up those services.
 
-In production the three inbound queues above subscribe to **three different upstream topics** (O&M's `iam.membership.events`, O&M's `iam.tenant.events`, Billing's `billing.events`); in local dev, without those services running, the script subscribes all three to this service's own `iam-tenant-events` topic so a developer can hand-publish test events to any of them. Each SNS→SQS subscription sets `RawMessageDelivery=true`.
+In production the inbound queues subscribe to their respective upstream topics (O&M's `iam.membership.events`, O&M's `iam.tenant.events`, Billing's `billing.events`, Catalog's `iam.catalog.events`); in local dev, without those services running, the script subscribes the first three to this service's own `iam-tenant-events` topic so a developer can hand-publish test events to any of them. Each SNS→SQS subscription sets `RawMessageDelivery=true`. The catalog-realm-q queue is optional in development — set `SQS_CATALOG_REALM_QUEUE_URL` and `CATALOG_BASE_URL` to enable the ADR-0009 Option C dynamic MFA rules.
 
 ### Step 2 — Verify SNS/SQS/S3/Glue exist
 
@@ -669,7 +671,9 @@ Coverage is measured over `./cmd/...`, `./internal/...`, `./pkg/...` (`COVER_PKG
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | `test` / `test` | — | Floci dev credentials (IRSA in production) |
 | `SNS_TOPIC_TENANT_ARN` | `arn:aws:sns:...` | — | **Required outside dev.** `iam-tenant-events` topic ARN — events queue in the outbox but never publish without it |
 | `GLUE_REGISTRY_TENANT_NAME` | `iam-tenant-events` | — | **Required outside dev.** Unset → `NoopCodec` (plain JSON). Set → each produced schema's version UUID is resolved once at startup by definition (`glue:GetSchemaByDefinition`); a pod whose schema isn't registered yet fails startup until `schema-registry.yml` registers it |
-| `SQS_MEMBERSHIP_REALM_QUEUE_URL` / `SQS_TENANT_REALM_QUEUE_URL` / `SQS_BILLING_REALM_QUEUE_URL` | `https://sqs.../membership-realm-q` | — | The 3 inbound queues — an unset URL disables that one consumer with a `WARN`, not a startup failure |
+| `SQS_MEMBERSHIP_REALM_QUEUE_URL` / `SQS_TENANT_REALM_QUEUE_URL` / `SQS_BILLING_REALM_QUEUE_URL` | `https://sqs.../membership-realm-q` | — | Three of the four inbound queues — an unset URL disables that one consumer with a `WARN`, not a startup failure |
+| `SQS_CATALOG_REALM_QUEUE_URL` / `SQS_CATALOG_REALM_CONCURRENCY` | — / `2` | — | **ADR-0009 Option C.** `catalog-realm-q` — optional; unset disables the catalog consumer. `CATALOG_BASE_URL` must also be set for dynamic MFA rules to activate |
+| `CATALOG_BASE_URL` | — | — | **ADR-0009 Option C.** Base URL of the Catalog/Admin Config service (CAT-I3). Unset → hardcoded MFA role set (pre-Option-C fallback); startup WARN logged |
 | `OUTBOX_POLL_INTERVAL` / `OUTBOX_BATCH_SIZE` / `OUTBOX_MAX_ATTEMPTS` / `OUTBOX_DRAIN_TIMEOUT` / `OUTBOX_RETENTION_DAYS` | `500ms` / `50` / `5` / `30s` / `8` | same | Outbox runner tunables |
 | `PROCESSED_EVENTS_TTL_DAYS` | `8` | `8` | Consumer dedup retention (deliberately > the 7-day SQS message lifetime) |
 | `KEYCLOAK_BASE_URL` | `http://localhost:8091` | — | **Required outside dev.** RP-INV-1's sole seam |

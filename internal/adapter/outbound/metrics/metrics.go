@@ -192,7 +192,27 @@ var (
 	// collector platform-events records its SNS/SQS/codec calls on: Register
 	// builds it from the registry entry before events.InitMetrics runs, and
 	// platform-events reuses an identical registered collector.
+	// Also records catalog CAT-I3 HTTP calls (dependency="catalog",
+	// operation="get_role") under ADR-0009 Option C.
 	DependencyRequestDuration *prometheus.HistogramVec
+
+	// ── ADR-0009 Option C: catalog-based dynamic MFA rules ──────────────────
+
+	// CatalogCacheHitsTotal counts GetRole calls served from the in-process
+	// 60 s TTL cache — no HTTP round-trip made. Tier 3 (catalog is the IAM
+	// Catalog/Admin Config service, CAT-I3).
+	CatalogCacheHitsTotal prometheus.Counter
+
+	// CatalogCacheInvalidationsTotal counts cache invalidations triggered by
+	// RoleCatalogChanged events, so the next GetRole re-fetches the updated
+	// role definition before the fan-out starts.
+	CatalogCacheInvalidationsTotal prometheus.Counter
+
+	// CatalogRoleSyncTotal counts RoleCatalogChanged event fan-out outcomes
+	// by change_type (updated|retired), scope (tenant|platform) and result
+	// (success|failure). A fan-out processes one event and may sync many
+	// users; individual SyncRequiresMfa calls are counted by MfaRoleSyncTotal.
+	CatalogRoleSyncTotal *prometheus.CounterVec
 )
 
 // gincommonLabels returns a copy of gincommon's {domain, service,
@@ -213,16 +233,21 @@ var registerOnce sync.Once
 // Register wires business metrics onto gincommon's Prometheus registerer
 // (same registry and {domain, service, environment} const labels as HTTP
 // metrics). Call once at startup AFTER ObservabilityMiddlewares has run
-// (the identity is not known before) and BEFORE events.InitMetrics, so
-// platform-events reuses DependencyRequestDuration. Idempotent. It panics
-// if a collector cannot be registered, like prometheus.MustRegister.
+// (the identity is not known before) and BEFORE events.InitMetrics. With
+// platform-events v2.6+ and gincommon v2.10+, both libraries use the same
+// help string for DependencyRequestDuration so either registration order
+// works; Register first so DependencyRequestDuration is non-nil when
+// Keycloak/catalog adapters are wired. Idempotent. It panics if a
+// collector cannot be registered, like prometheus.MustRegister.
 func Register() {
 	registerOnce.Do(registerMetrics)
 }
 
 // sharedHistogram builds the registry histogram name on gincommon's
 // registerer, reusing an identical collector another library (platform-
-// events) registered first.
+// events) registered first. With platform-events v2.6+ and gincommon
+// v2.10+, both use the same help string so the first caller registers
+// and the second adopts via AlreadyRegisteredError.
 func sharedHistogram(name string) *prometheus.HistogramVec {
 	h, err := gincommon.NewSharedHistogramVec(nil, name)
 	if err == nil {
@@ -429,6 +454,25 @@ func registerMetrics() {
 		ConstLabels: labels,
 	})
 
+	// ── ADR-0009 Option C: catalog client / consumer ────────────────────────
+	CatalogCacheHitsTotal = prometheus.NewCounter(prometheus.CounterOpts{
+		Name:        prefix + "catalog_cache_hits_total",
+		Help:        "GetRole calls served from the in-process 60 s TTL cache — no HTTP call made to CAT-I3 (ADR-0009 Option C).",
+		ConstLabels: labels,
+	})
+
+	CatalogCacheInvalidationsTotal = prometheus.NewCounter(prometheus.CounterOpts{
+		Name:        prefix + "catalog_cache_invalidations_total",
+		Help:        "Cache invalidations triggered by RoleCatalogChanged events before the fan-out, forcing the next GetRole to re-fetch from CAT-I3 (ADR-0009 Option C).",
+		ConstLabels: labels,
+	})
+
+	CatalogRoleSyncTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name:        prefix + "catalog_role_sync_total",
+		Help:        "RoleCatalogChanged event fan-out outcomes by change_type (updated|retired), scope (tenant|platform) and result (success|failure). One count per event handled, not per user synced (ADR-0009 Option C).",
+		ConstLabels: labels,
+	}, []string{"change_type", "scope", "result"})
+
 	gincommon.MetricsRegisterer().MustRegister(
 		ProvisionTotal,
 		UsersMigratedTotal,
@@ -461,6 +505,9 @@ func registerMetrics() {
 		ProcessedEventsDuplicates,
 		SharedRealmReady,
 		PlatformRealmReady,
+		CatalogCacheHitsTotal,
+		CatalogCacheInvalidationsTotal,
+		CatalogRoleSyncTotal,
 	)
 
 	DependencyRequestDuration = sharedHistogram("platform_dependency_request_seconds")
@@ -468,4 +515,11 @@ func registerMetrics() {
 	// Pre-initialize labels so dashboards show 0 rather than "no data".
 	RLSViolationsTotal.WithLabelValues("missing_or_invalid_guc")
 	RLSViolationsTotal.WithLabelValues("cross_tenant_access")
+	// Catalog role sync — all bounded label combinations (ADR-0009 Option C).
+	for _, ct := range []string{"updated", "retired"} {
+		for _, scope := range []string{"tenant", "platform"} {
+			CatalogRoleSyncTotal.WithLabelValues(ct, scope, "success")
+			CatalogRoleSyncTotal.WithLabelValues(ct, scope, "failure")
+		}
+	}
 }

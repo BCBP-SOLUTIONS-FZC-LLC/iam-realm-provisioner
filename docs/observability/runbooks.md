@@ -282,6 +282,23 @@ kubectl exec -n <namespace> deploy/iam-realm-provisioner -c iam-realm-provisione
 
 **Triage.** Check the `trial-hard-delete` CronJob logs (`kubectl logs -l cronjob=trial-hard-delete`). Common causes: Keycloak unreachable when calling `HardDeleteUsersInRealm`; `SYSTEM_DATABASE_URL` not set (the GDPR scrub requires a BYPASSRLS role); the tenant is already in an unexpected state. The job is idempotent — the failed tenant remains `status=disabled` and will be retried on the next CronJob run.
 
+### IAMRealmProvisionerCatalogRoleSyncFailed
+
+
+**Meaning.** One or more `RoleCatalogChanged` events failed to fan out `requires-mfa` sync to all current role holders (`iam_realm_provisioner_catalog_role_sync_total{result="failure"}`). Users who hold the changed role may be in an inconsistent MFA state: missing `requires-mfa` when they should have it (if `requires_mfa` changed false → true), or retaining it when they should not (if the role was retired or changed true → false and the residual check could not complete).
+
+**Triage.**
+1. Check which label combination is failing: `change_type` (updated|retired) and `scope` (tenant|platform). A `scope="platform"` failure means the fan-out across all live tenants hit a problem mid-sweep.
+2. Check the `catalog-realm-q` consumer logs for the error: typical causes are `catalog_unavailable` (CAT-I3 not reachable), `org_membership_unavailable` (ListRoleHolders / ListMemberRoles failing), or `keycloak_unavailable` (SyncRequiresMfa failing mid-fan-out).
+3. SQS will redeliver the event; check `platform_dlq_depth{queue="catalog-realm-q"}` to see if messages have been permanently dead-lettered.
+4. Check `iam_realm_provisioner_catalog_role_sync_total{result="success"}` — if successes are also happening, the problem may be transient and self-healing.
+
+**Mitigate.**
+- If the catalog service (CAT-I3) is unreachable: restore it; the event will be retried.
+- If Keycloak is unreachable: restore it; the event will be retried.
+- If the event is in the DLQ after 5 redeliveries: re-queue it once the dependency is healthy, or trigger a manual MFA backfill job (`mfa-role-backfill`) to converge affected users.
+- If `scope="platform"` fails mid-sweep: the fan-out is not atomic. Some tenants may have been synced and others not. After fixing the root cause, triggering a manual `mfa-role-backfill` run is the safest recovery path.
+
 ### IAMRealmProvisionerPruneJobsStale
 
 **Meaning.** A prune job (`outbox`, `processed_events`, or `ledger`) has not deleted any rows in the last 26 hours (`iam_realm_provisioner_prune_rows_total`). One or more tables may be growing unbounded.

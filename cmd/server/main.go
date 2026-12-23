@@ -26,6 +26,7 @@ import (
 	consumeradapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/adapter/inbound/consumer"
 	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/adapter/inbound/http"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/adapter/inbound/sqspipeline"
+	catalogadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/adapter/outbound/catalog"
 	eventbusadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/adapter/outbound/eventbus"
 	keycloakadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/adapter/outbound/keycloak"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/adapter/outbound/metrics"
@@ -130,8 +131,9 @@ func main() {
 	_ = gincommon.ObservabilityMiddlewares(cfg)
 
 	// Business metrics first: Register builds the shared
-	// platform_dependency_request_seconds collector that events.InitMetrics
-	// then reuses for its SNS/SQS/codec calls.
+	// platform_dependency_request_seconds collector (gincommon v2.10+ and
+	// platform-events v2.6+ use the same help string, so events.InitMetrics
+	// below adopts it without conflict).
 	metrics.Register()
 
 	// platform-events outbox/publish/consume metrics and platform-pgcommon
@@ -328,6 +330,16 @@ func main() {
 	orgMembershipClient := orgmembershipclient.New(mustEnv("ORG_MEMBERSHIP_BASE_URL", appEnv), envDuration("ORG_MEMBERSHIP_TIMEOUT_MS", 5*time.Second), log)
 	tokenServiceClient := tokenserviceclient.New(mustEnv("TOKEN_SERVICE_BASE_URL", appEnv), envDuration("TOKEN_SERVICE_TIMEOUT", 5*time.Second), log)
 
+	// Catalog client (ADR-0009 Option C): MFA-flag lookup via CAT-I3.
+	// CATALOG_BASE_URL unset = feature disabled; MfaService falls back to the
+	// hardcoded role set (pre-Option-C behaviour).
+	var catalogClient *catalogadapter.Client
+	if catalogURL := os.Getenv("CATALOG_BASE_URL"); catalogURL != "" {
+		catalogClient = catalogadapter.New(catalogURL, envDuration("CATALOG_TIMEOUT_MS", 5*time.Second), log)
+	} else {
+		log.Warn("CATALOG_BASE_URL unset — ADR-0009 dynamic MFA rules disabled; using hardcoded role set", nil)
+	}
+
 	objectStore := s3adapter.New(s3Client, s3adapter.Config{
 		Bucket: envOr("REALM_EXPORT_BUCKET", "iam-realm-exports"),
 		KMSKey: envOr("REALM_EXPORT_KMS_KEY", "alias/iam-realm-export"),
@@ -366,6 +378,9 @@ func main() {
 		tenantRealmRepo, idempotencyRepo, keycloakAdmin, txRunner, sharedRealm,
 	).WithLogger(log).WithIdpConfigs(idpConfigRepo)
 	mfaSvc := service.NewMfaService(tenantRealmRepo, keycloakAdmin, orgMembershipClient).WithLogger(log)
+	if catalogClient != nil {
+		mfaSvc = mfaSvc.WithCatalogClient(catalogClient)
+	}
 	idpSvc := service.NewIdpService(tenantRealmRepo, idpConfigRepo, idpValidationRepo, idempotencyRepo, openbaoClient, keycloakAdmin, txRunner, pendingAuditRepo).WithLogger(log)
 	realmConfigSvc := service.NewRealmConfigService(tenantRealmRepo, reconRepo, keycloakAdmin).WithLogger(log)
 
@@ -377,8 +392,14 @@ func main() {
 	// transaction (IDEMP-1..4), matching iam-org-membership.
 	inbox := pgadapter.NewInboxRepository(pool, outboxPublisher)
 	membershipConsumer := consumeradapter.NewMembershipConsumer(mfaSvc, inbox, log)
+	if catalogClient != nil {
+		membershipConsumer = membershipConsumer.WithCatalogClient(catalogClient)
+	}
 	tenantConsumer := consumeradapter.NewTenantConsumer(tenantRealmRepo, inbox, log)
 	billingConsumer := consumeradapter.NewBillingConsumer(tenantRealmRepo, keycloakAdmin, inbox, log)
+	// catalog-realm-q (ADR-0009 Option C): RoleCatalogChanged fan-out.
+	// sysRealmRepo is used for the platform-default fan-out (BYPASSRLS pool).
+	catalogConsumer := consumeradapter.NewCatalogConsumer(mfaSvc, orgMembershipClient, sysRealmRepo, catalogClient, inbox, log)
 
 	// LoadSQS supplies region / endpoint / long-poll / visibility /
 	// max-receive from the library env contract; per-queue URL + concurrency
@@ -399,6 +420,9 @@ func main() {
 		{"SQS_MEMBERSHIP_REALM_QUEUE_URL", "SQS_MEMBERSHIP_REALM_CONCURRENCY", 4, "membership-realm-q", string(domain.ConsumerMembership), membershipConsumer.Handle},
 		{"SQS_TENANT_REALM_QUEUE_URL", "SQS_TENANT_REALM_CONCURRENCY", 4, "tenant-realm-q", string(domain.ConsumerTenant), tenantConsumer.Handle},
 		{"SQS_BILLING_REALM_QUEUE_URL", "SQS_BILLING_REALM_CONCURRENCY", 2, "billing-realm-q", string(domain.ConsumerBilling), billingConsumer.Handle},
+		// catalog-realm-q (ADR-0009 Option C) — optional; consumer is wired
+		// unconditionally but the queue URL controls whether it starts.
+		{"SQS_CATALOG_REALM_QUEUE_URL", "SQS_CATALOG_REALM_CONCURRENCY", 2, "catalog-realm-q", string(domain.ConsumerCatalog), catalogConsumer.Handle},
 	}
 	for _, cc := range consumerCfgs {
 		url := os.Getenv(cc.envVar)

@@ -40,6 +40,12 @@ const (
 	ErrObjectStoreUnavailable       ErrorCode = "object_store_unavailable"        // 503
 	ErrDBUnavailable                ErrorCode = "db_unavailable"                  // 503
 	ErrTokenServiceUnavailable      ErrorCode = "token_service_unavailable"       // 503
+	// ErrCatalogUnavailable is returned when CAT-I3 is unreachable or returns
+	// a 5xx — MFA callers must fail closed on this error (ADR-0009 Option C).
+	ErrCatalogUnavailable ErrorCode = "catalog_unavailable" // 503
+	// ErrCatalogRoleNotFound is returned when CAT-I3 returns 404 for a
+	// role_id — the role may have been retired or the event carried a stale ID.
+	ErrCatalogRoleNotFound ErrorCode = "catalog_role_not_found" // 404
 
 	// ErrInvalidRequest is additive to the frozen §17 taxonomy -- a generic
 	// malformed-JSON/failed-binding-validation 400, distinct from the
@@ -93,6 +99,8 @@ var httpStatus = map[ErrorCode]int{
 	ErrDBUnavailable:                  503,
 	ErrTokenServiceUnavailable:        503,
 	ErrRequestTimeout:                 503,
+	ErrCatalogUnavailable:             503,
+	ErrCatalogRoleNotFound:            404,
 }
 
 // Error is this service's domain error type: a stable code, an HTTP status
