@@ -13,9 +13,9 @@
       "description": "The Catalog role UUID."
     },
     "tenant_id": {
-      "type": ["string", "null"],
+      "type": "string",
       "format": "uuid",
-      "description": "Null for platform-default roles; non-null for tenant custom roles."
+      "description": "Omitted or null for platform-default roles; present for tenant custom roles."
     },
     "name": {
       "type": "string",

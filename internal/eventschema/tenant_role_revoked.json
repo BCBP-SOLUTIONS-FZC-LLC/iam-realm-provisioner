@@ -5,7 +5,6 @@
   "required": [
     "user_id",
     "tenant_id",
-    "role_code",
     "actor_id"
   ],
   "additionalProperties": true,
@@ -18,13 +17,14 @@
       "type": "string",
       "format": "uuid"
     },
+    "role_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "ADR-0009: Catalog role UUID — used for requires_mfa revoke check."
+    },
     "role_code": {
       "type": "string",
-      "enum": [
-        "tenant_owner",
-        "tenant_admin",
-        "tender_admin"
-      ]
+      "description": "Role name (backward compat; dynamic under ADR-0009, not an enum)."
     },
     "actor_id": {
       "type": "string",
