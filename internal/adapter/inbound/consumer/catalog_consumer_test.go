@@ -478,6 +478,21 @@ func (i *instrumentedMfaSyncer) SyncRequiresMfa(ctx context.Context, tenantID, u
 	return i.delegate.SyncRequiresMfa(ctx, tenantID, userID, grant)
 }
 
+// ── malformed payload → decode error ─────────────────────────────────────────
+
+func TestCatalogConsumer_MalformedPayload_DecodeError(t *testing.T) {
+	mfa := &stubMfaSyncer{}
+	dedup := newStubDedup()
+	c := newTestCatalog(mfa, &stubRoleHolderFetcher{}, &stubTenantLister{}, nil, dedup)
+
+	env := envelope(t, domain.EventRoleCatalogChanged, map[string]any{"role_id": "not-a-uuid"})
+	err := c.Handle(context.Background(), env)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "decode RoleCatalogChanged")
+	assert.Empty(t, mfa.calls)
+	assert.Empty(t, dedup.marked, "a decode failure must not mark the event as processed")
+}
+
 // ── nil cache: no panic when no cache is wired ────────────────────────────────
 
 func TestCatalogConsumer_NilCache_NoopInvalidate_NoPanic(t *testing.T) {

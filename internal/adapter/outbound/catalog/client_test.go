@@ -43,6 +43,26 @@ func newServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
 	return srv
 }
 
+// ── New: timeout defaulting ───────────────────────────────────────────────────
+
+func TestNew_ZeroTimeout_DefaultsTo5s(t *testing.T) {
+	c := New("http://catalog.internal", 0, noopLogger{})
+	require.NotNil(t, c.http)
+	assert.Equal(t, 5*time.Second, c.http.Timeout, "zero timeout must default to 5 s")
+}
+
+func TestNew_NegativeTimeout_DefaultsTo5s(t *testing.T) {
+	c := New("http://catalog.internal", -1*time.Second, noopLogger{})
+	require.NotNil(t, c.http)
+	assert.Equal(t, 5*time.Second, c.http.Timeout, "negative timeout must default to 5 s")
+}
+
+func TestNew_ExplicitTimeout_IsPreserved(t *testing.T) {
+	c := New("http://catalog.internal", 10*time.Second, noopLogger{})
+	require.NotNil(t, c.http)
+	assert.Equal(t, 10*time.Second, c.http.Timeout)
+}
+
 // ── GetRole: request shape and headers ───────────────────────────────────────
 
 func TestGetRole_RequestShape_CorrectPathAndHeaders(t *testing.T) {
