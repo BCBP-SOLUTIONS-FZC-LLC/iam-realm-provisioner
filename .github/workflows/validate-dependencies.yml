@@ -1,11 +1,12 @@
-# Reusable workflow — OWASP Dependency-Check on iam-realm-provisioner's Go
-# module, the same scanner and the same rules as platform-gincommon's
-# validate-dependencies.yml and commercial-billing's validate-dependencies.yml.
-# Blocking on CVSS 7 or higher. Suppressions only through
-# config/dependency-check-suppressions.xml (reason, owner, expiry).
+# Reusable workflow — OWASP Dependency-Check (v13.1.0) on
+# iam-realm-provisioner's Go module, the same scanner and the same rules as
+# platform-gincommon's validate-dependencies.yml and commercial-billing's
+# validate-dependencies.yml. Blocking on CVSS 7 or higher. Suppressions only
+# through config/dependency-check-suppressions.xml (reason, owner, expiry).
 # govulncheck (validate-quality.yml) and Trivy (ci.yml, release.yml) stay the
 # primary gates: Dependency-Check's Go analyzer is experimental, so this is a
-# second opinion.
+# second opinion. v13.1.0 fixes the VARCHAR(1000) NVD schema issue that caused
+# CVE-2026-6785 and CVE-2026-6786 to crash the tool.
 # Called by ci.yml (pull requests and pushes) and release.yml.
 # Needs the secret NVD_API_KEY: without it the scan fails by design.
 name: Validate / Dependencies

@@ -14,8 +14,8 @@
 # Usage: DEPCHECK_HOME=<dir> bash .github/scripts/dependency-check.sh
 set -euo pipefail
 
-VERSION="12.1.3"
-SHA256="c79149ab46ce24b2c69d4734caa1afa4e62f128eec719733bb8f0eb406bdd0d6"
+VERSION="13.1.0"
+SHA256="978733c2db2c55f60638deb2ea35f5dd05873e8417f408493f1e54aa7b4a525d"
 URL="https://github.com/dependency-check/DependencyCheck/releases/download/v${VERSION}/dependency-check-${VERSION}-release.zip"
 CVSS_FAIL="${CVSS_FAIL:-7.0}"
 
