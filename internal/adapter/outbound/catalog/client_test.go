@@ -63,6 +63,14 @@ func TestNew_ExplicitTimeout_IsPreserved(t *testing.T) {
 	assert.Equal(t, 10*time.Second, c.http.Timeout)
 }
 
+// ── GetRole: malformed base URL fails request construction ───────────────────
+
+func TestGetRole_MalformedBaseURL_FailsRequestConstruction(t *testing.T) {
+	c := New("http://\x7f-invalid", 5*time.Second, noopLogger{})
+	_, err := c.GetRole(context.Background(), uuid.New())
+	require.Error(t, err, "a malformed base URL must fail at request construction")
+}
+
 // ── GetRole: request shape and headers ───────────────────────────────────────
 
 func TestGetRole_RequestShape_CorrectPathAndHeaders(t *testing.T) {

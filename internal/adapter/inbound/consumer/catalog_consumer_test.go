@@ -493,6 +493,36 @@ func TestCatalogConsumer_MalformedPayload_DecodeError(t *testing.T) {
 	assert.Empty(t, dedup.marked, "a decode failure must not mark the event as processed")
 }
 
+// ── syncAcrossAllTenants: syncRoleHolders error mid-sweep propagates ──────────
+
+func TestCatalogConsumer_PlatformDefault_SyncRoleHoldersError_Propagates(t *testing.T) {
+	orig := catalogFanoutPageSize
+	catalogFanoutPageSize = 2
+	t.Cleanup(func() { catalogFanoutPageSize = orig })
+
+	roleID := uuid.New()
+	tenant1, tenant2 := uuid.New(), uuid.New()
+
+	mfa := &stubMfaSyncer{err: errors.New("keycloak unavailable")}
+	dedup := newStubDedup()
+	fetcher := &tenantAwareHolderFetcher{
+		perTenant: map[uuid.UUID]uuid.UUID{tenant1: uuid.New(), tenant2: uuid.New()},
+		roleID:    roleID,
+	}
+	tenants := &stubTenantLister{pages: [][]uuid.UUID{{tenant1, tenant2}}}
+	c := NewCatalogConsumer(mfa, fetcher, tenants, nil, newFakeTxRunner(nil, dedup), stubLogger{})
+
+	env := envelope(t, domain.EventRoleCatalogChanged, domain.RoleCatalogChangedPayload{
+		RoleID: roleID, TenantID: nil, RequiresMFA: true, IsActive: true,
+		ChangeType: domain.RoleCatalogChangeUpdated,
+	})
+
+	err := c.Handle(context.Background(), env)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "keycloak unavailable")
+	assert.Empty(t, dedup.marked)
+}
+
 // ── nil cache: no panic when no cache is wired ────────────────────────────────
 
 func TestCatalogConsumer_NilCache_NoopInvalidate_NoPanic(t *testing.T) {
