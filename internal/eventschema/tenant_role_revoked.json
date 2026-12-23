@@ -19,12 +19,10 @@
     },
     "role_id": {
       "type": "string",
-      "format": "uuid",
-      "description": "ADR-0009: Catalog role UUID — used for requires_mfa revoke check."
+      "format": "uuid"
     },
     "role_code": {
-      "type": "string",
-      "description": "Role name (backward compat; dynamic under ADR-0009, not an enum)."
+      "type": "string"
     },
     "actor_id": {
       "type": "string",

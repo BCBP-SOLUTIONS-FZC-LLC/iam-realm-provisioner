@@ -761,15 +761,15 @@ components:
       type: object
       additionalProperties: true
       # ADR-0009 (Option C): O&M now emits role_id (uuid) alongside role_code.
-      # role_id is used by this service's catalog lookup (requires_mfa flag).
-      # role_code is kept in the required list for backward compat; role_id
-      # is optional so pre-Option-C events (role_id absent/nil) still validate.
+      # role_code kept for backward compat; role_id is the primary field for
+      # catalog lookup (requires_mfa flag). Pre-Option-C events without role_id
+      # still validate (role_id is not in required[]).
       required: [user_id, tenant_id, actor_id]
       properties:
         user_id: { type: string, format: uuid }
         tenant_id: { type: string, format: uuid }
-        role_id: { type: string, format: uuid, description: "ADR-0009: Catalog role UUID — used for requires_mfa lookup." }
-        role_code: { type: string, description: "Role name (backward compat; dynamic under ADR-0009, not an enum)." }
+        role_id: { type: string, format: uuid }
+        role_code: { type: string }
         actor_id: { type: string, format: uuid }
 
     TenantRoleRevokedPayload:
@@ -780,8 +780,8 @@ components:
       properties:
         user_id: { type: string, format: uuid }
         tenant_id: { type: string, format: uuid }
-        role_id: { type: string, format: uuid, description: "ADR-0009: Catalog role UUID — used for requires_mfa revoke check." }
-        role_code: { type: string, description: "Role name (backward compat; dynamic under ADR-0009, not an enum)." }
+        role_id: { type: string, format: uuid }
+        role_code: { type: string }
         actor_id: { type: string, format: uuid }
 
     TrialStartedPayload:
@@ -823,25 +823,9 @@ components:
         the source of truth.
       required: [role_id, name, requires_mfa, is_active, change_type]
       properties:
-        role_id:
-          type: string
-          format: uuid
-          description: Catalog role UUID.
-        tenant_id:
-          type: string
-          format: uuid
-          description: "Omitted or null for platform-default roles; present for tenant custom roles."
-        name:
-          type: string
-          minLength: 1
-          description: "Role name (e.g. director, tenant_admin)."
-        requires_mfa:
-          type: boolean
-          description: Whether holding this role requires MFA.
-        is_active:
-          type: boolean
-          description: False when the role has been retired.
-        change_type:
-          type: string
-          enum: [created, updated, retired]
-          description: The nature of the change.
+        role_id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        name: { type: string, minLength: 1 }
+        requires_mfa: { type: boolean }
+        is_active: { type: boolean }
+        change_type: { type: string, enum: [created, updated, retired] }
