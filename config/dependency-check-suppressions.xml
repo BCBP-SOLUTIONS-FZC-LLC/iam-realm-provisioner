@@ -134,10 +134,24 @@
 
   <suppress until="2027-12-23Z">
     <notes>In the module graph only; not compiled into iam-realm-provisioner.
-    grpc-gcp-go and otelgrpc are gRPC extensions pulled in by OTel or
+    grpc-gcp-go is a gRPC extension pulled in by OTel or golangci-lint.
+    iam-realm-provisioner uses HTTP/JSON, not gRPC. Owner: IAM Team.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/googlecloudplatform/grpc\-gcp\-go/.*@.*$</packageUrl>
+    <cve>CVE-2017-7860</cve>
+    <cve>CVE-2017-7861</cve>
+    <cve>CVE-2017-8359</cve>
+    <cve>CVE-2017-9431</cve>
+    <cve>CVE-2020-7768</cve>
+    <cve>CVE-2023-33953</cve>
+    <cve>CVE-2023-44487</cve>
+    <cve>CVE-2026-33186</cve>
+  </suppress>
+
+  <suppress until="2027-12-23Z">
+    <notes>In the module graph only; not compiled into iam-realm-provisioner.
+    otelgrpc is a gRPC OTel instrumentation library pulled in by OTel or
     golangci-lint. iam-realm-provisioner uses HTTP/JSON, not gRPC.
     Owner: IAM Team.</notes>
-    <packageUrl regex="true">^pkg:golang/github\.com/googlecloudplatform/grpc\-gcp\-go/.*@.*$</packageUrl>
     <packageUrl regex="true">^pkg:golang/go\.opentelemetry\.io/contrib/instrumentation/google\.golang\.org/grpc/otelgrpc@.*$</packageUrl>
     <cve>CVE-2017-7860</cve>
     <cve>CVE-2017-7861</cve>
@@ -159,9 +173,16 @@
 
   <suppress until="2027-12-23Z">
     <notes>In the module graph only; not compiled into iam-realm-provisioner.
-    moby/docker-image-spec and distribution/reference are Docker libraries
-    pulled in by testcontainers-go. Owner: IAM Team.</notes>
+    moby/docker-image-spec is a Docker spec library pulled in by testcontainers-go.
+    Owner: IAM Team.</notes>
     <packageUrl regex="true">^pkg:golang/github\.com/moby/docker\-image\-spec@.*$</packageUrl>
+    <vulnerabilityName regex="true">.*</vulnerabilityName>
+  </suppress>
+
+  <suppress until="2027-12-23Z">
+    <notes>In the module graph only; not compiled into iam-realm-provisioner.
+    distribution/reference is a Docker registry library pulled in by testcontainers-go.
+    Owner: IAM Team.</notes>
     <packageUrl regex="true">^pkg:golang/github\.com/distribution/reference@.*$</packageUrl>
     <vulnerabilityName regex="true">.*</vulnerabilityName>
   </suppress>
@@ -359,6 +380,13 @@
     packages; govulncheck confirms no vulnerability at the versions in use.
     Owner: IAM Team.</notes>
     <packageUrl regex="true">^pkg:golang/github\.com/golang\-jwt/jwt/.*@.*$</packageUrl>
+    <cve>CVE-2025-45770</cve>
+  </suppress>
+
+  <suppress until="2027-12-23Z">
+    <notes>form3tech-oss/jwt-go is in the module graph only (pulled in by an
+    indirect dependency). CVE-2025-45770 matches multiple jwt packages by name;
+    govulncheck confirms no vulnerability. Owner: IAM Team.</notes>
     <packageUrl regex="true">^pkg:golang/github\.com/form3tech\-oss/jwt\-go@.*$</packageUrl>
     <cve>CVE-2025-45770</cve>
   </suppress>
