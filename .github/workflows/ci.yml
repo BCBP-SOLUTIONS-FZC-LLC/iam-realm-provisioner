@@ -65,11 +65,15 @@ jobs:
     uses: ./.github/workflows/validate-quality.yml
     secrets: inherit
 
-  # ── OWASP Dependency-Check on go.mod, blocking at CVSS 7 (needs NVD_API_KEY);
-  # runs in parallel, same as commercial-billing's pattern. govulncheck
-  # (validate-quality) and Trivy stay the primary gates.
+  # ── gates on validate-quality (runs after lint/vet/fmt pass) ────────────────
+  # OWASP Dependency-Check on go.mod, blocking at CVSS 7 (needs NVD_API_KEY).
+  # Runs after validate-quality so the scan is skipped when code quality already
+  # fails — no point spending 45 min on NVD data if linting is broken.
+  # govulncheck (validate-quality) and Trivy stay the primary gates;
+  # Dependency-Check is a second opinion (experimental Go analyzer).
   validate-dependencies:
     name: Validate / Dependencies
+    needs: [validate-quality]
     uses: ./.github/workflows/validate-dependencies.yml
     secrets: inherit
 
