@@ -21,6 +21,7 @@ func TestAckUnknown_CountsBySourceTopic(t *testing.T) {
 		domain.ConsumerMembership: "iam.membership.events",
 		domain.ConsumerTenant:     "iam.tenant.events",
 		domain.ConsumerBilling:    "billing.events",
+		domain.ConsumerCatalog:    "iam.catalog.events",
 	}
 	for consumer, topic := range cases {
 		t.Run(string(consumer), func(t *testing.T) {
@@ -40,7 +41,7 @@ func TestAckUnknown_CountsBySourceTopic(t *testing.T) {
 // Every consumer has a source topic — a new consumer without one would
 // emit an empty `topic` label.
 func TestSourceTopic_CoversEveryConsumer(t *testing.T) {
-	for _, c := range []domain.ProcessedEventsConsumer{domain.ConsumerMembership, domain.ConsumerTenant, domain.ConsumerBilling} {
+	for _, c := range []domain.ProcessedEventsConsumer{domain.ConsumerMembership, domain.ConsumerTenant, domain.ConsumerBilling, domain.ConsumerCatalog} {
 		assert.NotEmpty(t, sourceTopic[c], c)
 	}
 }

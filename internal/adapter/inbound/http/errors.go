@@ -55,6 +55,9 @@ var (
 	realmDBUnavailable            = problem.MustType("realm", "db-unavailable", "DB Unavailable", 503, "DB_UNAVAILABLE")
 	realmTokenServiceUnavailable  = problem.MustType("realm", "token-service-unavailable", "Token Service Unavailable", 503, "TOKEN_SERVICE_UNAVAILABLE")
 	realmRequestTimeout           = problem.MustType("realm", "request-timeout", "Request Timeout", 503, "REQUEST_TIMEOUT")
+	realmCatalogUnavailable       = problem.MustType("realm", "catalog-unavailable", "Catalog Unavailable", 503, "CATALOG_UNAVAILABLE")
+	// 404 Not Found — catalog role lookup (ADR-0009 Option C)
+	realmCatalogRoleNotFound = problem.MustType("realm", "catalog-role-not-found", "Catalog Role Not Found", 404, "CATALOG_ROLE_NOT_FOUND")
 )
 
 // domainCodeTypes maps each frozen §17 ErrorCode to its problem.Type.
@@ -88,6 +91,8 @@ var domainCodeTypes = map[domain.ErrorCode]problem.Type{
 	domain.ErrDBUnavailable:                  realmDBUnavailable,
 	domain.ErrTokenServiceUnavailable:        realmTokenServiceUnavailable,
 	domain.ErrRequestTimeout:                 realmRequestTimeout,
+	domain.ErrCatalogUnavailable:             realmCatalogUnavailable,
+	domain.ErrCatalogRoleNotFound:            realmCatalogRoleNotFound,
 }
 
 // domainErrToProblem converts any error to a *problem.Error for RFC 9457

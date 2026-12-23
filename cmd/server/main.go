@@ -332,7 +332,7 @@ func main() {
 
 	// Catalog client (ADR-0009 Option C): MFA-flag lookup via CAT-I3.
 	// CATALOG_BASE_URL unset = feature disabled; MfaService falls back to the
-	// hardcoded role set (pre-Option-C behaviour).
+	// hardcoded role set (pre-Option-C behavior).
 	var catalogClient *catalogadapter.Client
 	if catalogURL := os.Getenv("CATALOG_BASE_URL"); catalogURL != "" {
 		catalogClient = catalogadapter.New(catalogURL, envDuration("CATALOG_TIMEOUT_MS", 5*time.Second), log)

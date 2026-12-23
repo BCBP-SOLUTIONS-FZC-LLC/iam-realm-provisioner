@@ -271,7 +271,7 @@ func TestMfaService_WithCatalogClient_ReturnsReceiver(t *testing.T) {
 // ── Fallback: catalog nil → uses HasResidualMFARequirement (pre-Option-C) ─────
 
 func TestSyncRequiresMfa_NoCatalog_FallsBackToHasResidual(t *testing.T) {
-	// Existing behaviour preserved: without a catalog, HasResidualMFARequirement
+	// Existing behavior preserved: without a catalog, HasResidualMFARequirement
 	// is the gating check.
 	svc, kc, realms, orgMem := newMfaTestService() // no catalog
 	tenantID, userID := uuid.New(), uuid.New()

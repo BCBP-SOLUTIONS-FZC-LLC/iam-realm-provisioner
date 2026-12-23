@@ -115,7 +115,7 @@ func (c *Client) GetRole(ctx context.Context, roleID uuid.UUID) (role *port.Cata
 // done records latency into platform_dependency_request_seconds and closes
 // the span. On error it also calls gincommon.RecordSpanError so the span
 // carries the error details.
-func (c *Client) begin(ctx context.Context, op string) (context.Context, func(error)) {
+func (c *Client) begin(ctx context.Context, op string) (opCtx context.Context, done func(error)) {
 	ctx, span := c.tracer.Start(ctx, "catalog."+op,
 		trace.WithSpanKind(trace.SpanKindClient),
 		trace.WithAttributes(attribute.String("catalog.operation", op)),
