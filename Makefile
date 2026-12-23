@@ -50,6 +50,7 @@ TEST_INTERNAL_PKGS := ./cmd/... \
                       ./internal/adapter/inbound/http/... \
                       ./internal/adapter/inbound/consumer/... \
                       ./internal/adapter/inbound/sqspipeline/... \
+                      ./internal/adapter/outbound/catalog/... \
                       ./internal/adapter/outbound/eventbus/... \
                       ./internal/adapter/outbound/postgres/... \
                       ./internal/adapter/outbound/keycloak/... \
