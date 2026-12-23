@@ -478,6 +478,61 @@ func (i *instrumentedMfaSyncer) SyncRequiresMfa(ctx context.Context, tenantID, u
 	return i.delegate.SyncRequiresMfa(ctx, tenantID, userID, grant)
 }
 
+// ── ackUnknown failure propagates ────────────────────────────────────────────
+
+func TestCatalogConsumer_UnknownEventType_MarkProcessedFailurePropagates(t *testing.T) {
+	mfa := &stubMfaSyncer{}
+	dedup := newStubDedup()
+	dedup.markProcessErr = errors.New("dedup write failed")
+	c := newTestCatalog(mfa, &stubRoleHolderFetcher{}, &stubTenantLister{}, nil, dedup)
+
+	env := envelope(t, "DepartmentCatalogChanged", map[string]any{"id": "dept"})
+	err := c.Handle(context.Background(), env)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "catalog consumer")
+}
+
+// ── skipDuplicate error propagates ───────────────────────────────────────────
+
+func TestCatalogConsumer_IsProcessedErrorPropagates(t *testing.T) {
+	mfa := &stubMfaSyncer{}
+	dedup := newStubDedup()
+	dedup.isProcessedErr = errors.New("dedup store unreachable")
+	c := newTestCatalog(mfa, &stubRoleHolderFetcher{}, &stubTenantLister{}, nil, dedup)
+
+	roleID := uuid.New()
+	tenantID := uuid.New()
+	env := envelope(t, domain.EventRoleCatalogChanged, domain.RoleCatalogChangedPayload{
+		RoleID: roleID, TenantID: &tenantID, RequiresMFA: true, IsActive: true,
+		ChangeType: domain.RoleCatalogChangeUpdated,
+	})
+	err := c.Handle(context.Background(), env)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "check processed_events")
+	assert.Empty(t, mfa.calls)
+}
+
+// ── processOnce failure propagates ───────────────────────────────────────────
+
+func TestCatalogConsumer_ProcessOnceFails_ErrorPropagates(t *testing.T) {
+	roleID := uuid.New()
+	tenantID := uuid.New()
+
+	mfa := &stubMfaSyncer{}
+	dedup := newStubDedup()
+	dedup.markProcessErr = errors.New("dedup write failed")
+	holders := &stubRoleHolderFetcher{holders: map[uuid.UUID][]uuid.UUID{roleID: {}}}
+	c := newTestCatalog(mfa, holders, &stubTenantLister{}, nil, dedup)
+
+	env := envelope(t, domain.EventRoleCatalogChanged, domain.RoleCatalogChangedPayload{
+		RoleID: roleID, TenantID: &tenantID, RequiresMFA: true, IsActive: true,
+		ChangeType: domain.RoleCatalogChangeUpdated,
+	})
+	err := c.Handle(context.Background(), env)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "dedup write failed")
+}
+
 // ── malformed payload → decode error ─────────────────────────────────────────
 
 func TestCatalogConsumer_MalformedPayload_DecodeError(t *testing.T) {

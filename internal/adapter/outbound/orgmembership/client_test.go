@@ -685,3 +685,9 @@ func TestListRoleHolders_Unexpected3xx_ReturnsPlainError(t *testing.T) {
 	assert.NotErrorAs(t, err, &domErr)
 	assert.Contains(t, err.Error(), "unexpected status 307")
 }
+
+func TestListRoleHolders_MalformedBaseURL_FailsRequestConstruction(t *testing.T) {
+	c := New("http://\x7f-invalid", 5*time.Second, noopLogger{})
+	_, err := c.ListRoleHolders(context.Background(), uuid.New(), uuid.New())
+	require.Error(t, err, "a malformed base URL must fail at request construction")
+}
