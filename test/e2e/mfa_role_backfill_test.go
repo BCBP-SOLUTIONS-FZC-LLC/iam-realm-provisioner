@@ -27,6 +27,14 @@ func (backfillOrgMembership) SetAutomationPrincipalID(context.Context, uuid.UUID
 	return nil
 }
 
+func (backfillOrgMembership) ListMemberRoles(_ context.Context, _, _ uuid.UUID) ([]uuid.UUID, []string, error) {
+	return nil, nil, nil
+}
+
+func (backfillOrgMembership) ListRoleHolders(_ context.Context, _, _ uuid.UUID) ([]uuid.UUID, error) {
+	return nil, nil
+}
+
 // A4 backfill, against a real Keycloak and Postgres: an owner created before
 // RP-1/RP-2 assigned requires-mfa (simulated by removing it) gets it back,
 // in both the shared trial realm and a dedicated realm; a user O&M says

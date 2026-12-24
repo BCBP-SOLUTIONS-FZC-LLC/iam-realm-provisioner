@@ -470,4 +470,22 @@ spec:
             summary: "iam-realm-provisioner transactions failed after exhausting {{ "{{ $labels.reason }}" }} retries"
             description: >-
               Transactions kept hitting deadlocks or serialization failures through every pgcommon retry.
+
+        - alert: IAMRealmProvisionerCatalogRoleSyncFailed
+          expr: |
+            sum(increase(iam_realm_provisioner_catalog_role_sync_total{service={{ $job | quote }}, result="failure"}[15m])) > 0
+          labels:
+            severity: warning
+            team: platform
+          annotations:
+            runbook: "docs/observability/runbooks.md#iamrealmprovisionercatalogrolesyncfailed"
+            summary: iam-realm-provisioner catalog role MFA fan-out is failing
+            description: >-
+              One or more RoleCatalogChanged events failed to sync requires-mfa
+              for all current role holders (iam_realm_provisioner_catalog_role_sync_total{result="failure"}).
+              Affected users may hold MFA-requiring roles without the requires-mfa realm role in
+              Keycloak, or may retain requires-mfa after a role's MFA requirement was removed.
+              Check by change_type (updated|retired) and scope (tenant|platform) labels.
+              The event will be retried by SQS; check catalog-realm-q DLQ depth
+              (platform_dlq_depth) for persistent failures.
 {{- end }}

@@ -12,6 +12,8 @@ import (
 	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/adapter/outbound/metrics"
 )
 
 // fakeLogger is a minimal port.Logger test double recording Warn calls —
@@ -160,14 +162,14 @@ func TestTick_ReFiresOnTicker(t *testing.T) {
 func TestSetGaugeVec_NoReset_RetainsLabelsAbsentFromLatestCounts(t *testing.T) {
 	vec := prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "test_no_reset_gauge"}, []string{"label"})
 
-	setGaugeVec(vec, map[string]int64{"shared": 3, "dedicated": 5}, false)
+	metrics.SetGaugeVec(vec, map[string]int64{"shared": 3, "dedicated": 5}, false)
 	v, _ := gaugeVecValue(t, vec, "shared")
 	assert.Equal(t, float64(3), v)
 
 	// A later tick's result doesn't mention "shared" at all (as if its own
 	// query had a transient hiccup collecting that one row) — the previous
 	// value must survive untouched, not silently reset to 0/disappear.
-	setGaugeVec(vec, map[string]int64{"dedicated": 7}, false)
+	metrics.SetGaugeVec(vec, map[string]int64{"dedicated": 7}, false)
 	v, _ = gaugeVecValue(t, vec, "shared")
 	assert.Equal(t, float64(3), v, "a label absent from this tick's counts must retain its prior value when reset=false")
 	v, _ = gaugeVecValue(t, vec, "dedicated")
@@ -182,13 +184,13 @@ func TestSetGaugeVec_NoReset_RetainsLabelsAbsentFromLatestCounts(t *testing.T) {
 func TestSetGaugeVec_Reset_DropsLabelsAbsentFromLatestCounts(t *testing.T) {
 	vec := prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "test_reset_gauge"}, []string{"label"})
 
-	setGaugeVec(vec, map[string]int64{"v1": 2, "v2": 1}, true)
+	metrics.SetGaugeVec(vec, map[string]int64{"v1": 2, "v2": 1}, true)
 	v, _ := gaugeVecValue(t, vec, "v1")
 	assert.Equal(t, float64(2), v)
 
 	// "v1" no longer drifts (every realm on it was upgraded) — it must
 	// disappear from the vec entirely, not linger at its last count of 2.
-	setGaugeVec(vec, map[string]int64{"v2": 1}, true)
+	metrics.SetGaugeVec(vec, map[string]int64{"v2": 1}, true)
 	metricCh := make(chan prometheus.Metric, 10)
 	vec.Collect(metricCh)
 	close(metricCh)

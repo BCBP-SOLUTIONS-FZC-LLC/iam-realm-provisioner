@@ -74,6 +74,10 @@ func TestRegister_SucceedsAndPopulatesAllVars(t *testing.T) {
 	assert.NotNil(t, SharedRealmReady)
 	assert.NotNil(t, PlatformRealmReady)
 	assert.NotNil(t, DependencyRequestDuration)
+	// ADR-0009 Option C: catalog metrics
+	assert.NotNil(t, CatalogCacheHitsTotal)
+	assert.NotNil(t, CatalogCacheInvalidationsTotal)
+	assert.NotNil(t, CatalogRoleSyncTotal)
 }
 
 func TestRegister_IsIdempotent(t *testing.T) {

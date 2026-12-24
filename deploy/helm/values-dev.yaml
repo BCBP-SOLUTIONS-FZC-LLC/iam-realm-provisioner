@@ -9,6 +9,10 @@ env:
   # The web app's dev host (tender-web redirect URIs, email links; RP-3 of
   # the web-shell IAM-screens request). values-staging.yaml sets staging's.
   WEB_APP_BASE_URL: "https://app.dev.bcbpsolutions.com"
+  # ADR-0009 Option C: catalog-admin in-cluster URL (same namespace in dev).
+  # Leave SQS_CATALOG_REALM_QUEUE_URL unset (envFromSecretOptional) until the
+  # catalog-realm-q queue is provisioned in the dev Floci environment.
+  CATALOG_BASE_URL: "http://iam-catalog-admin.iam.svc.cluster.local"
 
 # CD-19: Commercial domain callers admitted in dev for integration testing.
 # Istio is not deployed in dev; NetworkPolicy is the sole L3/L4 enforcement.

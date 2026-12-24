@@ -6,6 +6,61 @@ This service has never been deployed to any environment — there is no released
 
 ## [Unreleased]
 
+### Fixed (2026-12-24 — cross-service compatibility audit: ADR-0009 Option C, O&M, Catalog Admin, Audit Log)
+
+- **`ListRoleHolders` was calling the wrong O&M endpoint (critical — ADR-0009 Option C fan-out broken).** `internal/adapter/outbound/orgmembership/client.go` called `GET /api/v1/internal/tenants/:id/members?role_id=<uuid>` (I-21), which is restricted to `notification-system` as of O&M rev 2.74. RP sends `iam-system` → 403 on every `RoleCatalogChanged` fan-out call → Keycloak MFA sync silently failed for all role holders. Fixed to call the correct ADR-0009 §5 route: `GET /api/v1/internal/tenants/:id/roles/:role_id/members` (`iam-system`, `MembersByRoleResponse{members:[{user_id,...}]}`). Response decoder already matched; test assertions updated.
+- **`role_catalog_changed.json`: `tenant_id` schema did not allow `null`.** `"type": "string"` rejected `null`; `iam-catalog-admin` fixed their producer on 2026-12-23 to publish `"tenant_id": null` (not absent) for platform-default role changes. Every platform-default `RoleCatalogChanged` event was routed to `catalog-realm-dlq` on first delivery. Fixed to `"type": ["string", "null"]`. The Go struct (`TenantID *uuid.UUID`) already decoded null correctly; only the schema validator was wrong.
+- **`api/asyncapi.yaml` `RoleCatalogChangedPayload.tenant_id`: same null fix.** Keeps the consumed-side contract doc in sync with the JSON Schema fix.
+- **`internal/adapter/inbound/http/asyncapi.go`: AsyncAPI viewer returned 500 after the YAML fix.** `asyncProp.Type string` cannot hold a YAML sequence. Added `asyncProp.UnmarshalYAML` that joins `["string", "null"]` as `"string | null"` for rendering; no other behaviour changed.
+- **`api/asyncapi.yaml`: `x-lifecycle: {status: active}` added to 10 messages** (`TenantSuspended`, `TenantOffboarded`, `TenantReactivated`, `DepartmentMembershipGranted`, `DepartmentMembershipLevelChanged`, `TenantRoleGranted`, `TenantRoleRevoked`, `TrialStarted`, `BillingTenantReactivated`, `RoleCatalogChanged`) that were missing the annotation and generating Pass 4 warnings in `make schema-validate`. All warnings now gone; Pass 4 is clean.
+- **`deploy/helm/values.yaml` / `values-dev.yaml`: catalog env vars added.** `CATALOG_BASE_URL` (in-cluster DNS default), `CATALOG_TIMEOUT_MS: "5000"`, `SQS_CATALOG_REALM_CONCURRENCY: "2"` added to `env`; `SQS_CATALOG_REALM_QUEUE_URL` added to `envFromSecretOptional` and `secretValues` (empty → consumer disabled, falls back to hardcoded MFA role set). `values-dev.yaml` adds `CATALOG_BASE_URL` override.
+- **`api/asyncapi.yaml`: `tenant-authz-q` documented as a downstream consumer** (G-14 closure). `sqsTenantAuthZ` server entry added; LLD §7.4 fan-out table updated for `TenantRealmReady`, `TrialExpired`, `TrialReactivated`, `TenantSuspended`, `TenantOffboarded`, `TenantReactivated(source=operator)`.
+
+### Security / Changed (2026-12-24 — dependency patch)
+
+- **`platform-gincommon/v2` v2.13.0 → v2.13.1** (patch). Additive; no API changes.
+- **`platform-audit/cmd/audittypecheck` v0.1.2 → v0.1.4** (tool, indirect). Additive.
+- **`golang.org/x/crypto`** v0.60.0 → v0.61.0, **`golang.org/x/net`** v0.64.0 → v0.65.0, **`golang.org/x/mod`** v0.43.0 → v0.44.0, **`golang.org/x/tools`** v0.53.0 → v0.54.0 (transitive; `go mod tidy` clean).
+
+### Security / Changed (2026-12-23 — govulncheck clean; minor/patch dependency sweep)
+
+- **`govulncheck`** run against all production packages (`./cmd/... ./internal/...`): **no vulnerabilities found**.
+- **`platform-audit` v0.1.3 → v0.1.4** (patch). Additive; no API changes.
+- **`platform-events/v2` v2.6.0 → v2.7.0** (minor). Additive: batch consumer, `GlueCodec`, poll observer, `SentTimestamp`, `QueueInspector`. No breaking change.
+- **`platform-gincommon/v2` v2.10.2 → v2.13.0** (minor). Registry update: `platform_dependency_request_seconds` help string trimmed (platform-encryption sealing removed); behaviour unchanged. Help string still matches platform-events v2.7.0 — no registration conflict.
+- **`aws-sdk-go-v2` v1.49.1 → v1.51.2**, **`config` v1.33.30 → v1.34.3**, **`credentials` v1.21.11 → v1.22.3**, **`service/glue` v1.179.0 → v1.181.2**, **`service/s3` v1.117.1 → v1.119.3**, **`service/sqs` v1.54.1 → v1.55.3** (minor/patch). All indirect AWS SDK components updated transitively.
+- `go mod tidy` run; `go.sum` regenerated. Build and all 1787 tests pass.
+
+### Changed (2026-12-23 — Platform library updates and OWASP Dependency-Check)
+
+- **`platform-audit` v0.1.2 → v0.1.3** (`go.mod`). Additive patch; no API changes visible to this service.
+- **`platform-events/v2` v2.4.0 → v2.6.0** (`go.mod`). v2.5 added `events.WithRetryBackoff` and `change_message_visibility` support. v2.6 updated the `platform_dependency_request_seconds` help string to include platform-sealing dependencies (OpenBao, TSA, augmenter), matching the gincommon v2.10+ registry entry — this resolves the registration conflict that would have caused the shared Tier 1 histogram to be disabled with the new library pair.
+- **`platform-gincommon/v2` v2.9.0 → v2.10.2** (`go.mod`). Registry update: `platform_dependency_request_seconds` help string extended with platform-sealing dependency names. No API changes visible to this service.
+- **`platform-pgcommon/v2` v2.2.0 → v2.2.1** (`go.mod`). Patch; no visible API changes.
+- **`aws-sdk-go-v2` v1.49.0 → v1.49.1**, **`config` v1.33.26 → v1.33.30**, **`credentials` v1.21.7 → v1.21.11**, **`service/glue` v1.178.1 → v1.179.0**, **`service/sqs` v1.53.3 → v1.54.1** (`go.mod`). Additive patches/minors.
+- **Go version** remains 1.27.5 (Dockerfile and `go.mod` unchanged). **`go.sum`** regenerated via `go mod tidy`.
+
+### Added (2026-12-23 — OWASP Dependency-Check in CI)
+
+- **`.github/workflows/validate-dependencies.yml`** — new reusable workflow running OWASP Dependency-Check (v12.1.3, SHA-256 pinned) on `go.mod`. Blocking at CVSS 7. Same scanner and rules as commercial-billing's `validate-dependencies.yml`. govulncheck and Trivy remain the primary gates; Dependency-Check is a second opinion (experimental Go analyzer).
+- **`.github/scripts/dependency-check.sh`** — scan script: downloads CLI once into `DEPCHECK_HOME`, verifies SHA-256, runs with `--enableExperimental --failOnCVSS 7.0 --disableOssIndex --format HTML JSON`.
+- **`config/dependency-check-suppressions.xml`** — single authoritative suppression file (every entry requires `<notes>` with owner + reason + expiry). Starts empty; populate after the first full scan.
+- **`ci.yml`** — `validate-dependencies` added as a parallel job and to the `push` job's `needs` list.
+
+### Added (2026-12-22 — ADR-0009 Option C: dynamic MFA rules from Catalog roles table)
+
+- **`catalog-realm-q` SQS consumer (`CatalogConsumer`)** — new fourth inbound consumer handling `RoleCatalogChanged` events (§5.10, ADR-0009). On `updated`/`retired` change types, fans out to all current holders of the changed role and calls `SyncRequiresMfa` with the new `requires_mfa` value. For tenant-scoped roles: one tenant only. For platform-default roles (`tenant_id = null`): pages through all live tenant realms via `TenantRealmRepository.ListLiveRealms` (BYPASSRLS pool). Queue URL: `SQS_CATALOG_REALM_QUEUE_URL` (optional — if unset the consumer is disabled). Concurrency: `SQS_CATALOG_REALM_CONCURRENCY` (default 2). Consumed-schema validated against `role_catalog_changed.json`.
+- **`port.CatalogClient`** — new outbound port for Catalog's CAT-I3 (`GET /api/v1/internal/roles/:role_id`), with `adapter/outbound/catalog.Client` implementing it: HTTP client with an in-process 60 s TTL cache and `Invalidate(roleID)` for cache-busting on `RoleCatalogChanged` receipt. `CATALOG_BASE_URL` controls activation; when unset a warning is logged and the hardcoded fallback remains active.
+- **`port.OrgMembershipClient`** — two new methods: `ListMemberRoles` (I-8 response now includes ADR-0009 `role_ids[]`) and `ListRoleHolders` (`GET /api/v1/internal/tenants/:id/members?role_id=<uuid>`) for role-holder fan-out.
+- **`RoleCatalogChangedPayload`** (`domain/event.go`) — consumed payload struct for the new event, with `change_type` constants (`created`, `updated`, `retired`).
+- **`ConsumerCatalog`** (`domain/enums.go`) — `processed_events.consumer` discriminator for `catalog-realm-q`.
+
+### Changed (2026-12-22 — ADR-0009 Option C: dynamic MFA rules)
+
+- **`TenantRoleGrantedPayload` / `TenantRoleRevokedPayload`** — added `RoleID uuid.UUID` (`json:"role_id"`) alongside existing `RoleCode string`. O&M now emits the catalog role UUID; `RoleCode` is kept for backward compat.
+- **`MembershipConsumer` (`membership-realm-q`)** — `TenantRoleGranted` and `TenantRoleRevoked` now use a dynamic catalog lookup (`GetRole(roleID).RequiresMFA`) when a catalog client is wired and the event carries a non-nil `RoleID`; falls back to `domain.MFARequiringTenantRole(roleCode)` for pre-Option-C events. `DepartmentMembership*` handlers unchanged (dept level check remains hardcoded). `WithCatalogClient` wires the client.
+- **`MfaService.SyncRequiresMfa` revoke path** — when `WithCatalogClient` is called, the residual-MFA check uses `ListMemberRoles` + `CatalogClient.GetRole` for each remaining role ID instead of the hardcoded `HasResidualMFARequirement`. Dept levels are still checked hardcoded. Fail-closed: any catalog error propagates and prevents an incorrect revoke.
+
 ### Changed (2026-12-11 — Go 1.27.4 → 1.27.5 and golang.org/x/net v0.63.0 → v0.64.0; CVE fixes)
 
 - **Go 1.27.4 → 1.27.5** (`go.mod`; Dockerfile builder `golang:1.27.5-bookworm`, digest-pinned). Fixes CVE-2026-97047 (net/http http2 trailer dedup), CVE-2026-97048 (MIME media type alloc), CVE-2026-97049 (mime/multipart content-disposition), CVE-2026-97050 (encoding/json memory), CVE-2026-97053 (net/http HTTP/2 proxy).

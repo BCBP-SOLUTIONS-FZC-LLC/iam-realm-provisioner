@@ -612,6 +612,27 @@ groups:
             and Keycloak user deletion are not completing on schedule.
             Check reconciler logs for Keycloak or database errors.
 
+      # ── Catalog role MFA fan-out failures (ADR-0009 Option C) ───────────────
+      # iam_realm_provisioner_catalog_role_sync_total is defined in
+      # internal/adapter/outbound/metrics/metrics.go.
+      - alert: IAMRealmProvisionerCatalogRoleSyncFailed
+        expr: |
+          sum(increase(iam_realm_provisioner_catalog_role_sync_total{service="iam-realm-provisioner", result="failure"}[15m])) > 0
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          runbook: "docs/observability/runbooks.md#iamrealmprovisionercatalogrolesyncfailed"
+          summary: iam-realm-provisioner catalog role MFA fan-out is failing
+          description: >-
+            One or more RoleCatalogChanged events failed to sync requires-mfa
+            for all current role holders (iam_realm_provisioner_catalog_role_sync_total{result="failure"}).
+            Affected users may hold MFA-requiring roles without the requires-mfa realm role in
+            Keycloak, or may retain requires-mfa after a role's MFA requirement was removed.
+            Check by change_type (updated|retired) and scope (tenant|platform) labels.
+            The event will be retried by SQS; check catalog-realm-q DLQ depth
+            (platform_dlq_depth) for persistent failures.
+
       # ── Prune jobs not deleting rows — table growth risk (M3) ──────────────
       # iam_realm_provisioner_prune_rows_total is defined in
       # internal/adapter/outbound/metrics/metrics.go.

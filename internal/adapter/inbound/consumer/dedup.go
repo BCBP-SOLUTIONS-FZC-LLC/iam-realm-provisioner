@@ -60,6 +60,7 @@ var sourceTopic = map[domain.ProcessedEventsConsumer]string{
 	domain.ConsumerMembership: "iam.membership.events",
 	domain.ConsumerTenant:     "iam.tenant.events",
 	domain.ConsumerBilling:    "billing.events",
+	domain.ConsumerCatalog:    "iam.catalog.events",
 }
 
 // ackUnknown is the forward-compat path (matching iam-org-membership): an

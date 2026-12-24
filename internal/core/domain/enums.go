@@ -84,6 +84,8 @@ const (
 	ConsumerMembership ProcessedEventsConsumer = "membership"
 	ConsumerTenant     ProcessedEventsConsumer = "tenant"
 	ConsumerBilling    ProcessedEventsConsumer = "billing"
+	// ConsumerCatalog is the catalog-realm-q consumer (ADR-0009 Option C).
+	ConsumerCatalog ProcessedEventsConsumer = "catalog"
 )
 
 // SuspensionSource is the frozen `TenantSuspended.source` value set (§25).

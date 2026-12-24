@@ -5,7 +5,6 @@
   "required": [
     "user_id",
     "tenant_id",
-    "role_code",
     "actor_id"
   ],
   "additionalProperties": true,
@@ -18,13 +17,12 @@
       "type": "string",
       "format": "uuid"
     },
-    "role_code": {
+    "role_id": {
       "type": "string",
-      "enum": [
-        "tenant_owner",
-        "tenant_admin",
-        "tender_admin"
-      ]
+      "format": "uuid"
+    },
+    "role_code": {
+      "type": "string"
     },
     "actor_id": {
       "type": "string",

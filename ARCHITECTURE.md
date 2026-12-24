@@ -2,7 +2,7 @@
 
 This document describes the internal structure, dependency rules, and runtime data flows of `iam-realm-provisioner`.
 
-`iam-realm-provisioner` is a **private Go service** (`github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner`, Go 1.27.4) deployed as a containerised microservice (HPA 2–4 replicas), refining **IAM HLD v1.54 §5.2** (LLD **v1.55**, `docs/lld/iam-lld-realm-provisioner-service.md`; where LLD and HLD disagree, HLD is authoritative). It is the **single writer to the Keycloak Admin API** across the entire IAM subsystem (RP-INV-1, HLD §4.2/§5.2) and the system of record for the small amount of local state — realm identity, IdP config, reconciliation and idempotency ledgers — needed to make that writing safe, idempotent, and replayable. Org & Membership owns the application-side `tenants` row; this service owns Keycloak-side realm reality and its `tenant_realms` mirror (RP-D6) — neither writes the other's store. It ships as **two binaries from one image**: `cmd/server` (the mesh-only `/api/v1/internal` API, RP-1..RP-17, three inbound SQS consumers, and the transactional outbox runner) and `cmd/reconciler` (a single binary dispatched by `--job=<name>`, covering RP-C1..RP-C4, `orphaned-signup-reap`, `realm-converge` and three operational prune jobs, each its own Kubernetes CronJob). The service sits on **neither of the platform's two hot paths** (HLD §4.3) — work is bursty, coarse-grained tenant-lifecycle operations, where correctness, auditability, and idempotency matter more than latency.
+`iam-realm-provisioner` is a **private Go service** (`github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner`, Go 1.27.5) deployed as a containerised microservice (HPA 2–4 replicas), refining **IAM HLD v1.60 §5.2** (LLD **v1.65**, `docs/lld/iam-lld-realm-provisioner-service.md`; where LLD and HLD disagree, HLD is authoritative). It is the **single writer to the Keycloak Admin API** across the entire IAM subsystem (RP-INV-1, HLD §4.2/§5.2) and the system of record for the small amount of local state — realm identity, IdP config, reconciliation and idempotency ledgers — needed to make that writing safe, idempotent, and replayable. Org & Membership owns the application-side `tenants` row; this service owns Keycloak-side realm reality and its `tenant_realms` mirror (RP-D6) — neither writes the other's store. It ships as **two binaries from one image**: `cmd/server` (the mesh-only `/api/v1/internal` API, RP-1..RP-17, **four** inbound SQS consumers — membership-realm-q, tenant-realm-q, billing-realm-q, and the ADR-0009 Option C catalog-realm-q — and the transactional outbox runner) and `cmd/reconciler` (a single binary dispatched by `--job=<name>`, covering RP-C1..RP-C4, `orphaned-signup-reap`, `realm-converge` and three operational prune jobs, each its own Kubernetes CronJob). The service sits on **neither of the platform's two hot paths** (HLD §4.3) — work is bursty, coarse-grained tenant-lifecycle operations, where correctness, auditability, and idempotency matter more than latency.
 
 **Does not own:** tenants-as-business-entities, memberships, roles, invitations (Org & Membership); JWT issuance / login (Keycloak itself); delegation, tender ACL, group-mapping, or the plan/department catalogues (sibling services extracted from Core); any per-user table (there is none — Keycloak is the sole store of user identity and credentials); secret material in Postgres (IdP secrets live only in OpenBao).
 
@@ -17,24 +17,25 @@ The service is organised in concentric Clean Architecture layers. Inner layers h
 ```mermaid
 graph TD
     subgraph cmd["Composition Roots  —  cmd/"]
-        main["server/main.go\nwire pool + sysPool (GUCProvider = GUCSetFromContext, RLS-6)\nmigrations · outbox runner · 3 SQS consumers\nplatform realm bootstrap (EnsurePlatformRealm, CD-52 item 2, LLD §12.3)\nconverges: platform_operator + pci_owner_reviewer roles, realm-wide OTP, short sessions\ngraceful shutdown: SIGTERM → parallel drain (HTTP · consumers · in-flight RP-3), then outbox, then pools; terminationGracePeriodSeconds=75"]
+        main["server/main.go\nwire pool + sysPool (GUCProvider = GUCSetFromContext, RLS-6)\nmigrations · outbox runner · 4 SQS consumers (membership / tenant / billing / catalog-realm-q)\nplatform realm bootstrap (EnsurePlatformRealm, CD-52 item 2, LLD §12.3)\nconverges: platform_operator + pci_owner_reviewer roles, realm-wide OTP, short sessions\ngraceful shutdown: SIGTERM → parallel drain (HTTP · consumers · in-flight RP-3), then outbox, then pools; terminationGracePeriodSeconds=75"]
         reconciler["reconciler/main.go\nsingle binary, --job=<name> dispatch\n9 scheduled CronJobs: ledger-prune · trial-expiry · trial-hard-delete · orphaned-signup-reap\nsubscription-lapse · realm-config-reconcile · realm-converge\noutbox-prune · processed-events-prune\n+ on-demand: mfa-role-backfill"]
     end
 
     subgraph adapters_in["Inbound Adapters  —  internal/adapter/inbound/"]
         http_h["http/\nInternalHandler · router.go · middleware.go\nRP-1..RP-17 on /api/v1/internal"]
-        consumer["consumer/\nMembershipConsumer ← membership-realm-q\nTenantConsumer     ← tenant-realm-q\nBillingConsumer    ← billing-realm-q"]
+        consumer["consumer/\nMembershipConsumer ← membership-realm-q (ADR-0009: catalog-aware grant/revoke)\nTenantConsumer     ← tenant-realm-q\nBillingConsumer    ← billing-realm-q\nCatalogConsumer    ← catalog-realm-q (ADR-0009 Option C, optional)"]
     end
 
     subgraph adapters_out["Outbound Adapters  —  internal/adapter/outbound/"]
         postgres["postgres/\n6 repositories · TxRunner\nsingle consolidated 000000_initial_schema"]
         keycloak["keycloak/\nKeycloakAdmin — RP-INV-1's SOLE seam\nNerzal/gocloak · admin-token cache · rate limiter"]
         openbao["openbao/\nKV v2 + Kubernetes-auth client\nIdP secrets at frozen path — never Postgres"]
-        orgmembership["orgmembership/\nHTTPClient — I-8 residual-MFA check + I-16 subscription-lapse poll"]
+        orgmembership["orgmembership/\nHTTPClient — I-8 (HasResidualMFARequirement, ListMemberRoles, ListRoleHolders)\nI-16 subscription-lapse poll · I-23 SetAutomationPrincipalID · PUB-1 resolver"]
+        catalog["catalog/\nHTTPClient — CAT-I3 GetRole (ADR-0009 Option C)\n60 s TTL cache · catalog.get_role OTel span · Invalidate on RoleCatalogChanged"]
         tokenservice["tokenservice/\nHTTPClient — TS-1/TS-3/TS-4 platform-automation\ncredential handshake (§2.5, RP-17/RP-18)"]
         s3["s3/\nObjectStore — realm export (RP-EVT-4)"]
         eventbus["eventbus/\nValidatingCodec (enqueue) · GlueCodec (SNS)\nOutbox Runner · single topic iam.tenant.events"]
-        metrics["metrics/\niam_realm_provisioner_* (Tier 3) +\nplatform_dependency_request_seconds (Tier 1, keycloak) instruments"]
+        metrics["metrics/\niam_realm_provisioner_* (Tier 3, incl. catalog_cache_hits/invalidations/role_sync) +\nplatform_dependency_request_seconds (Tier 1, keycloak + catalog) +\nSetGaugeVec helper (exporters.go no longer imports prometheus directly)"]
     end
 
     subgraph eventschema_grp["Embedded Schemas  —  internal/eventschema/"]
@@ -43,7 +44,7 @@ graph TD
 
     subgraph core["Core  —  internal/core/"]
         service["service/\nProvisioningService · LifecycleService\nIdpService · RealmConfigService · MfaService"]
-        port["port/\nKeycloakAdmin · TenantRealmRepository · IdpConfigRepository\nIdpValidationRepository · ReconciliationRepository\nIdempotencyStore · Inbox · InboxPruner · EventPublisher · TxRunner\nOpenBaoClient · OrgMembershipClient · ObjectStore\nSubscriptionLapseReader (RP-C3) · TokenServiceClient (§2.5)"]
+        port["port/\nKeycloakAdmin · TenantRealmRepository · IdpConfigRepository\nIdpValidationRepository · ReconciliationRepository\nIdempotencyStore · Inbox · InboxPruner · EventPublisher · TxRunner\nOpenBaoClient · OrgMembershipClient (+ ListMemberRoles/ListRoleHolders ADR-0009)\nCatalogClient (ADR-0009 Option C) · ObjectStore\nSubscriptionLapseReader (RP-C3) · TokenServiceClient (§2.5)"]
         domain["domain/\nTenantRealm · IdpConfig · IdpConfigValidation\nProvisioningOperation · RealmConfigReconciliation\nErrorCode catalogue · 9 event payload types"]
     end
 
@@ -57,6 +58,7 @@ graph TD
     main        --> keycloak
     main        --> openbao
     main        --> orgmembership
+    main        --> catalog
     main        --> tokenservice
     main        --> s3
     main        --> eventbus
@@ -1006,9 +1008,9 @@ Before a downstream service subscribes to `iam.tenant.events`, verify the follow
 
 ## Schema lifecycle
 
-Unlike a service whose event set is under active, ongoing deprecation-and-versioning churn, this service's event surface was **frozen at LLD v1.0 sign-off** (§25 Frozen Name Inventory — "the identifiers below are frozen: schema/table/column names, enum spellings, event `type` names and payload field names, endpoint paths, queue names, the `consumer` discriminator, and the metric-name prefix. A change to any of these after sign-off is a **breaking change**"). `api/asyncapi.yaml` currently carries **no `x-lifecycle` annotations** — there is no `active`/`deprecated`/`retired` state machine and no dual-publish migration protocol in this repo, because none of the 9 published events has ever needed to evolve past its frozen v1.0 shape. This is a statement of what exists today, not a tooling gap: if a breaking change is ever required post-freeze, it follows LLD §7.3.1's evolution discipline (new Glue schema name/version + new AsyncAPI message + major version bump) — at which point adopting an `x-lifecycle` annotation convention would be the natural next step, not before.
+Unlike a service whose event set is under active, ongoing deprecation-and-versioning churn, this service's event surface was **frozen at LLD v1.0 sign-off** (§25 Frozen Name Inventory — "the identifiers below are frozen: schema/table/column names, enum spellings, event `type` names and payload field names, endpoint paths, queue names, the `consumer` discriminator, and the metric-name prefix. A change to any of these after sign-off is a **breaking change**"). `api/asyncapi.yaml` carries **`x-lifecycle: {status: active}`** on all 10 messages that schemagov's Pass 4 checks — the 3 produced messages that carry descriptions (`TenantSuspended`, `TenantOffboarded`, `TenantReactivated`) and all 7 consumed messages (`DepartmentMembershipGranted`, `DepartmentMembershipLevelChanged`, `TenantRoleGranted`, `TenantRoleRevoked`, `TrialStarted`, `BillingTenantReactivated`, `RoleCatalogChanged`). The other 6 produced events (`TenantIdentityProvisioned`, `TenantRealmReady`, `TenantConverted`, `DirectPaidSignup`, `TrialExpired`, `TrialReactivated`) are not yet checked by Pass 4 (no description or summary field triggers that check). There is no `deprecated`/`retired` state machine and no dual-publish migration protocol in this repo, because none of the 9 published events has ever needed to evolve past its frozen v1.0 shape. If a breaking change is ever required post-freeze, it follows LLD §7.3.1's evolution discipline (new Glue schema name/version + new AsyncAPI message + major version bump).
 
-The absence of `x-lifecycle` annotations does **not** fail CI: `schema-gov validate`'s Pass 4 only *warns* ("no x-lifecycle annotation") when a message has none — it only *errors* (gates) on an invalid status, a `deprecated` schema missing `deprecated-by`, an overdue `retire-after`, or a `retired` schema still present. So Pass 4 runs on every `schema-*.yml` workflow's `validate` step (`validate-quality.yml` itself carries no schema step — see below) and passes cleanly today; there is simply nothing for it to gate yet.
+`schema-gov validate`'s Pass 4 *errors* (gates) on an invalid status, a `deprecated` schema missing `deprecated-by`, an overdue `retire-after`, or a `retired` schema still present. It *warns* on a message with no `x-lifecycle` annotation. Pass 4 runs on every `schema-*.yml` workflow's `validate` step and passes cleanly today.
 
 The full CI/CD schema-governance pipeline — registration, orphan detection, pruning, and a quarterly health report — was added in this PR (`.github/workflows/schema-registry.yml`, `schema-prune.yml`, `schema-health-quarterly.yml`; operator runbook at `docs/runbook-schema-registry.md`). One piece of it stays deliberately **dormant, not absent**: `schema-registry.yml`'s usage-check/enforce-lifecycle steps *would* auto-classify a schema as `NEVER_SEEN` from Prometheus publish-activity data and require it be marked `deprecated`/`retired` — but `PROMETHEUS_URL` is left unset in every environment today (this service is pre-production, LLD §19.5; its 9 events are frozen, not evolving), which makes `usage-check` run with `--source disabled` and `enforce-lifecycle` a deliberate no-op. Do not read "the pipeline exists" as "lifecycle enforcement is active" — it activates only once a real production Prometheus is wired and `PROMETHEUS_URL` is set (`.claude/operations.md` §13.2.1).
 

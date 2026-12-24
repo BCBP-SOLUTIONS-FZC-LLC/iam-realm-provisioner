@@ -6,21 +6,31 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/adapter/outbound/metrics"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/core/domain"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/core/port"
 )
 
 // MfaService implements RP-9 (§8.6, HLD §8.2.6) and the membership-realm-q
 // consumer's requires-mfa sync (SyncRequiresMfa, §8.6/RP-EVT-6).
 type MfaService struct {
-	realms port.TenantRealmRepository
-	kc     port.KeycloakAdmin
-	orgMem port.OrgMembershipClient
-	log    port.SlogStyleLogger
+	realms  port.TenantRealmRepository
+	kc      port.KeycloakAdmin
+	orgMem  port.OrgMembershipClient
+	catalog port.CatalogClient // nil until WithCatalogClient is called
+	log     port.SlogStyleLogger
 }
 
 // NewMfaService wires MfaService's dependencies.
 func NewMfaService(realms port.TenantRealmRepository, kc port.KeycloakAdmin, orgMem port.OrgMembershipClient) *MfaService {
 	return &MfaService{realms: realms, kc: kc, orgMem: orgMem}
+}
+
+// WithCatalogClient enables ADR-0009 (Option C) dynamic MFA-rule evaluation:
+// on the revoke path, SyncRequiresMfa checks each remaining role against the
+// Catalog instead of the hardcoded domain.MFARequiringTenantRole set.
+func (s *MfaService) WithCatalogClient(c port.CatalogClient) *MfaService {
+	s.catalog = c
+	return s
 }
 
 // WithLogger attaches a logger and returns s for chaining.
@@ -75,9 +85,12 @@ func (s *MfaService) SyncRequiresMfa(ctx context.Context, tenantID, userID uuid.
 		return nil
 	}
 
-	// Drop path: consult O&M's I-8 residual-MFA-requirement check before
-	// revoking — RP holds no membership state of its own (§8.6).
-	residual, err := s.orgMem.HasResidualMFARequirement(ctx, tenantID, userID)
+	// Drop path: check whether the user still holds any MFA-requiring role or
+	// department level before revoking — RP holds no membership state of its
+	// own (§8.6). Under ADR-0009 (Option C), use ListMemberRoles + catalog for
+	// the role check; fall back to HasResidualMFARequirement when catalog is
+	// not wired (pre-Option-C environments).
+	residual, err := s.hasResidualMFARequirement(ctx, tenantID, userID)
 	if err != nil {
 		return err
 	}
@@ -90,4 +103,39 @@ func (s *MfaService) SyncRequiresMfa(ctx context.Context, tenantID, userID uuid.
 	}
 	metrics.MfaRoleSyncTotal.WithLabelValues("revoke").Inc()
 	return nil
+}
+
+// hasResidualMFARequirement checks whether userID still qualifies for
+// requires-mfa after a role revoke. When catalog is set it uses
+// ListMemberRoles + GetRole (ADR-0009 Option C); otherwise it falls back to
+// HasResidualMFARequirement (hardcoded role set, RP-D35).
+func (s *MfaService) hasResidualMFARequirement(ctx context.Context, tenantID, userID uuid.UUID) (bool, error) {
+	if s.catalog == nil {
+		return s.orgMem.HasResidualMFARequirement(ctx, tenantID, userID)
+	}
+
+	roleIDs, deptLevels, err := s.orgMem.ListMemberRoles(ctx, tenantID, userID)
+	if err != nil {
+		return false, err
+	}
+
+	// Dept levels are still checked hardcoded — the dept_role enum is
+	// unchanged under Option C.
+	for _, l := range deptLevels {
+		if domain.MFARequiringDeptLevel(l) {
+			return true, nil
+		}
+	}
+
+	// Fail closed: if any catalog lookup fails, we cannot safely revoke.
+	for _, rid := range roleIDs {
+		role, err := s.catalog.GetRole(ctx, rid)
+		if err != nil {
+			return false, err
+		}
+		if role.RequiresMFA {
+			return true, nil
+		}
+	}
+	return false, nil
 }

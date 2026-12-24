@@ -1,13 +1,15 @@
 # CI for https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner
 #
-# Parallel flow (matches iam-org-membership):
+# Parallel flow (matches iam-org-membership and commercial-billing):
 #
-#   validate-test ──────┐
-#   build-image ────────┤──► trivy ──────┐
-#                       │   smoke ───────┤──► pr-summary (PR events only)
-#                       └────────────────┤──► push       (push events only, needs quality too)
-#   validate-quality ───────────────────┘  (includes helm lint + kubeconform +
-#                                           CD-19 matrix inline; no separate job)
+#   validate-test ──────────┐
+#   build-image ────────────┤──► trivy ──────┐
+#                           │   smoke ───────┤──► pr-summary (PR events only)
+#                           └────────────────┤──► push       (push events only, needs quality too)
+#   validate-quality ───────────────────────┘  (includes helm lint + kubeconform +
+#                                               CD-19 matrix inline; no separate job)
+#   validate-dependencies ──────────────────┘  (OWASP Dependency-Check, parallel with
+#                                               quality; needs NVD_API_KEY)
 #
 # This repo ships TWO binaries from ONE image (§13 - see Dockerfile's header
 # comment): /iam-realm-provisioner-server (HTTP API RP-1..RP-16 + the three
@@ -63,6 +65,16 @@ jobs:
   validate-quality:
     name: Validate / Quality
     uses: ./.github/workflows/validate-quality.yml
+    secrets: inherit
+
+  # ── runs in parallel with validate-test, validate-quality, build-image ──────
+  # OWASP Dependency-Check on go.mod, blocking at CVSS 7 (needs NVD_API_KEY).
+  # Runs in parallel (same as commercial-billing's pattern). govulncheck
+  # (validate-quality) and Trivy stay the primary gates; Dependency-Check is a
+  # second opinion (experimental Go analyzer).
+  validate-dependencies:
+    name: Validate / Dependencies
+    uses: ./.github/workflows/validate-dependencies.yml
     secrets: inherit
 
   # ── runs in parallel with validate-test + validate-quality ───────────────
@@ -281,7 +293,7 @@ jobs:
   pr-summary:
     name: PR summary
     runs-on: ubuntu-latest
-    needs: [validate-test, validate-quality, build-image, trivy, smoke]
+    needs: [validate-test, validate-quality, validate-dependencies, build-image, trivy, smoke]
     if: >-
       github.event_name == 'pull_request' ||
       (github.event_name == 'push' &&
@@ -313,7 +325,7 @@ jobs:
   push:
     name: Push image → GHCR
     runs-on: ubuntu-latest
-    needs: [validate-test, trivy, smoke, validate-quality]
+    needs: [validate-test, trivy, smoke, validate-quality, validate-dependencies]
     if: >-
       github.event_name == 'push' &&
       (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')

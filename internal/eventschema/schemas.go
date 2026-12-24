@@ -107,6 +107,12 @@ var TrialStarted []byte
 //go:embed billing_tenant_reactivated.json
 var BillingTenantReactivated []byte
 
+// RoleCatalogChanged is the consumed (Catalog-owned) RoleCatalogChanged
+// payload schema — consumed from catalog-realm-q (ADR-0009 Option C).
+//
+//go:embed role_catalog_changed.json
+var RoleCatalogChanged []byte
+
 // ConsumedByConsumer maps each inbound consumer (the frozen §25
 // processed_events.consumer value) to the payload schema for every envelope
 // type it handles. Keyed per consumer, not globally, because envelope types
@@ -125,5 +131,9 @@ var ConsumedByConsumer = map[string]map[string][]byte{
 	},
 	"billing": {
 		"TenantReactivated": BillingTenantReactivated,
+	},
+	// catalog-realm-q (ADR-0009 Option C)
+	"catalog": {
+		"RoleCatalogChanged": RoleCatalogChanged,
 	},
 }

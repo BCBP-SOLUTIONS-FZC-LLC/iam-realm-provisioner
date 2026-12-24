@@ -11,8 +11,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus"
-
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/adapter/outbound/metrics"
 	pgadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/core/port"
@@ -53,7 +51,7 @@ func runBusinessExporters(ctx context.Context, gauges *pgadapter.GaugeRepository
 		if err != nil {
 			return err
 		}
-		setGaugeVec(metrics.RealmActiveGauge, counts, false)
+		metrics.SetGaugeVec(metrics.RealmActiveGauge, counts, false)
 		return nil
 	})
 
@@ -65,7 +63,7 @@ func runBusinessExporters(ctx context.Context, gauges *pgadapter.GaugeRepository
 		if err != nil {
 			return err
 		}
-		setGaugeVec(metrics.TemplateDrift, counts, true)
+		metrics.SetGaugeVec(metrics.TemplateDrift, counts, true)
 		return nil
 	})
 
@@ -95,18 +93,6 @@ func runBusinessExporters(ctx context.Context, gauges *pgadapter.GaugeRepository
 		}
 		return nil
 	})
-}
-
-// setGaugeVec publishes counts onto a single-label GaugeVec. When reset is
-// true, labels absent from counts are dropped rather than left at their
-// previous value.
-func setGaugeVec(vec *prometheus.GaugeVec, counts map[string]int64, reset bool) {
-	if reset {
-		vec.Reset()
-	}
-	for label, n := range counts {
-		vec.WithLabelValues(label).Set(float64(n))
-	}
 }
 
 // tick runs emit once, then on interval until ctx is canceled.

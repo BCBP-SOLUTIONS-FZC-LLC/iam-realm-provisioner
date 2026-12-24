@@ -29,6 +29,14 @@ func (f *fakeOrgMembership) SetAutomationPrincipalID(_ context.Context, _, _ uui
 	return nil
 }
 
+func (f *fakeOrgMembership) ListMemberRoles(_ context.Context, _, _ uuid.UUID) ([]uuid.UUID, []string, error) {
+	return nil, nil, nil
+}
+
+func (f *fakeOrgMembership) ListRoleHolders(_ context.Context, _, _ uuid.UUID) ([]uuid.UUID, error) {
+	return nil, nil
+}
+
 type backfillWorld struct {
 	jctx     *Context
 	om       *fakeOrgMembership

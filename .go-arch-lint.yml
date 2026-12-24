@@ -83,8 +83,15 @@ components:
   postgres:
     in: internal/adapter/outbound/postgres
 
+  # catalog is an HTTP adapter for CAT-I3 (ADR-0009 Option C: dynamic MFA
+  # rules). It has its own component so the dep rules enforce that it stays
+  # HTTP-only — it must NOT depend on the postgres component (no DB access).
+  catalog:
+    in: internal/adapter/outbound/catalog
+
   adapters_outbound:
     in:
+      - internal/adapter/outbound/catalog
       - internal/adapter/outbound/eventbus
       - internal/adapter/outbound/openbao
       - internal/adapter/outbound/orgmembership
@@ -155,6 +162,16 @@ deps:
     mayDependOn:
       - domain
       - port
+
+  # catalog is an HTTP-only outbound adapter — it may never import postgres.
+  # (observability and httptransport are cross-cutting leaves, allowed for
+  # all adapters.)
+  catalog:
+    mayDependOn:
+      - domain
+      - port
+      - observability
+      - httptransport
 
   adapters_outbound:
     mayDependOn:

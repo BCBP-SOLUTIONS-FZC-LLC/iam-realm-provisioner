@@ -149,6 +149,14 @@ func (fakeOrgMembership) SetAutomationPrincipalID(context.Context, uuid.UUID, uu
 	return nil
 }
 
+func (fakeOrgMembership) ListMemberRoles(context.Context, uuid.UUID, uuid.UUID) ([]uuid.UUID, []string, error) {
+	return nil, nil, nil
+}
+
+func (fakeOrgMembership) ListRoleHolders(context.Context, uuid.UUID, uuid.UUID) ([]uuid.UUID, error) {
+	return nil, nil
+}
+
 var _ port.OrgMembershipClient = fakeOrgMembership{}
 
 // fakeTokenService is a minimal in-memory port.TokenServiceClient — RP-1/

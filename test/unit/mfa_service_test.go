@@ -13,15 +13,30 @@ import (
 )
 
 type mockOrgMembershipClient struct {
-	HasResidualFn func(ctx context.Context, tenantID, userID uuid.UUID) (bool, error)
+	HasResidualFn     func(ctx context.Context, tenantID, userID uuid.UUID) (bool, error)
+	ListMemberRolesFn func(ctx context.Context, tenantID, userID uuid.UUID) ([]uuid.UUID, []string, error)
 }
 
 func (m *mockOrgMembershipClient) HasResidualMFARequirement(ctx context.Context, tenantID, userID uuid.UUID) (bool, error) {
-	return m.HasResidualFn(ctx, tenantID, userID)
+	if m.HasResidualFn != nil {
+		return m.HasResidualFn(ctx, tenantID, userID)
+	}
+	return false, nil
 }
 
 func (m *mockOrgMembershipClient) SetAutomationPrincipalID(_ context.Context, _, _ uuid.UUID) error {
 	return nil
+}
+
+func (m *mockOrgMembershipClient) ListMemberRoles(ctx context.Context, tenantID, userID uuid.UUID) ([]uuid.UUID, []string, error) {
+	if m.ListMemberRolesFn != nil {
+		return m.ListMemberRolesFn(ctx, tenantID, userID)
+	}
+	return nil, nil, nil
+}
+
+func (m *mockOrgMembershipClient) ListRoleHolders(_ context.Context, _, _ uuid.UUID) ([]uuid.UUID, error) {
+	return nil, nil
 }
 
 func newMfaTestService() (*service.MfaService, *mockKeycloakAdmin, *mockTenantRealmRepository, *mockOrgMembershipClient) {
