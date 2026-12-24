@@ -324,7 +324,8 @@ func runE2ESuite(m *testing.M) (int, error) {
 	provisioningSvc := service.NewProvisioningService(
 		tenantRealmRepo, idempotencyRepo, kcAdmin, fakeTokenService{}, txRunner, auditRepo, sharedRealm, nil,
 	).WithLogger(noopLogger{}).
-		WithRealmOwners(sysRealmRepo).WithShardLoads(sysRealmRepo)
+		WithRealmOwners(sysRealmRepo).WithShardLoads(sysRealmRepo).
+		WithIssuerBaseURL(kcBaseURL)
 	lifecycleSvc := service.NewLifecycleService(
 		tenantRealmRepo, idempotencyRepo, kcAdmin, txRunner, sharedRealm,
 	).WithLogger(noopLogger{})
