@@ -6,6 +6,22 @@ This service has never been deployed to any environment — there is no released
 
 ## [Unreleased]
 
+### Fixed (2026-12-24 — cross-service compatibility audit: ADR-0009 Option C, O&M, Catalog Admin, Audit Log)
+
+- **`ListRoleHolders` was calling the wrong O&M endpoint (critical — ADR-0009 Option C fan-out broken).** `internal/adapter/outbound/orgmembership/client.go` called `GET /api/v1/internal/tenants/:id/members?role_id=<uuid>` (I-21), which is restricted to `notification-system` as of O&M rev 2.74. RP sends `iam-system` → 403 on every `RoleCatalogChanged` fan-out call → Keycloak MFA sync silently failed for all role holders. Fixed to call the correct ADR-0009 §5 route: `GET /api/v1/internal/tenants/:id/roles/:role_id/members` (`iam-system`, `MembersByRoleResponse{members:[{user_id,...}]}`). Response decoder already matched; test assertions updated.
+- **`role_catalog_changed.json`: `tenant_id` schema did not allow `null`.** `"type": "string"` rejected `null`; `iam-catalog-admin` fixed their producer on 2026-12-23 to publish `"tenant_id": null` (not absent) for platform-default role changes. Every platform-default `RoleCatalogChanged` event was routed to `catalog-realm-dlq` on first delivery. Fixed to `"type": ["string", "null"]`. The Go struct (`TenantID *uuid.UUID`) already decoded null correctly; only the schema validator was wrong.
+- **`api/asyncapi.yaml` `RoleCatalogChangedPayload.tenant_id`: same null fix.** Keeps the consumed-side contract doc in sync with the JSON Schema fix.
+- **`internal/adapter/inbound/http/asyncapi.go`: AsyncAPI viewer returned 500 after the YAML fix.** `asyncProp.Type string` cannot hold a YAML sequence. Added `asyncProp.UnmarshalYAML` that joins `["string", "null"]` as `"string | null"` for rendering; no other behaviour changed.
+- **`api/asyncapi.yaml`: `x-lifecycle: {status: active}` added to 10 messages** (`TenantSuspended`, `TenantOffboarded`, `TenantReactivated`, `DepartmentMembershipGranted`, `DepartmentMembershipLevelChanged`, `TenantRoleGranted`, `TenantRoleRevoked`, `TrialStarted`, `BillingTenantReactivated`, `RoleCatalogChanged`) that were missing the annotation and generating Pass 4 warnings in `make schema-validate`. All warnings now gone; Pass 4 is clean.
+- **`deploy/helm/values.yaml` / `values-dev.yaml`: catalog env vars added.** `CATALOG_BASE_URL` (in-cluster DNS default), `CATALOG_TIMEOUT_MS: "5000"`, `SQS_CATALOG_REALM_CONCURRENCY: "2"` added to `env`; `SQS_CATALOG_REALM_QUEUE_URL` added to `envFromSecretOptional` and `secretValues` (empty → consumer disabled, falls back to hardcoded MFA role set). `values-dev.yaml` adds `CATALOG_BASE_URL` override.
+- **`api/asyncapi.yaml`: `tenant-authz-q` documented as a downstream consumer** (G-14 closure). `sqsTenantAuthZ` server entry added; LLD §7.4 fan-out table updated for `TenantRealmReady`, `TrialExpired`, `TrialReactivated`, `TenantSuspended`, `TenantOffboarded`, `TenantReactivated(source=operator)`.
+
+### Security / Changed (2026-12-24 — dependency patch)
+
+- **`platform-gincommon/v2` v2.13.0 → v2.13.1** (patch). Additive; no API changes.
+- **`platform-audit/cmd/audittypecheck` v0.1.2 → v0.1.4** (tool, indirect). Additive.
+- **`golang.org/x/crypto`** v0.60.0 → v0.61.0, **`golang.org/x/net`** v0.64.0 → v0.65.0, **`golang.org/x/mod`** v0.43.0 → v0.44.0, **`golang.org/x/tools`** v0.53.0 → v0.54.0 (transitive; `go mod tidy` clean).
+
 ### Security / Changed (2026-12-23 — govulncheck clean; minor/patch dependency sweep)
 
 - **`govulncheck`** run against all production packages (`./cmd/... ./internal/...`): **no vulnerabilities found**.

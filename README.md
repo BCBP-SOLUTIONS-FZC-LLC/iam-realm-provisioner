@@ -211,7 +211,7 @@ RLS-6 (no non-`SET LOCAL` write to `app.tenant_id`) is checked separately, inlin
 
 | Library | Version | Purpose |
 |---|---|---|
-| `platform-gincommon/v2` | v2.13.0 | HTTP middleware (incl. `RequestTimeout`), RFC 9457 Problem Details (`pkg/problem`, `gincommon.AbortWithProblem`), Zap logging, OTel tracing (`InitTracingWithConfig`, `NewSpanTracer`), Prometheus metrics (`MetricsHandler`, Observability Standard identity) |
+| `platform-gincommon/v2` | v2.13.1 | HTTP middleware (incl. `RequestTimeout`), RFC 9457 Problem Details (`pkg/problem`, `gincommon.AbortWithProblem`), Zap logging, OTel tracing (`InitTracingWithConfig`, `NewSpanTracer`), Prometheus metrics (`MetricsHandler`, Observability Standard identity) |
 | `platform-events/v2` | v2.7.0 | Transactional outbox (`eventcfg.LoadOutbox`), SNS publisher, SQS consumers (`eventcfg.LoadSQS`, DLQ forwarding, retry backoff), `pkg/inbox` dedup |
 | `platform-pgcommon/v2` | v2.2.1 | pgx/v5 pool, RLS GUC injection, per-tx statement timeout, migrations, error classifiers (`IsConnectionException`/`IsInsufficientResources`/`IsOperatorIntervention`/`IsSystemError`/`IsPoolClosed`) |
 | `platform-audit` | v0.1.4 | Audit outbox (`auditoutbox.Runner`), `AdoptAsBuilt`/`ApplySchema`, operator helpers (list/requeue/discard) |
