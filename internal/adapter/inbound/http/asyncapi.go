@@ -167,6 +167,8 @@ func (p *asyncProp) UnmarshalYAML(value *yaml.Node) error {
 			}
 		}
 		p.Type = strings.Join(parts, " | ")
+	case yaml.DocumentNode, yaml.MappingNode, yaml.AliasNode:
+		// not valid for a JSON Schema "type" field — leave p.Type empty
 	}
 	p.Format = raw.Format
 	p.Desc = raw.Desc
