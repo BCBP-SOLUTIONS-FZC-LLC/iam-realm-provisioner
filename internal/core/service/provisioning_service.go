@@ -85,6 +85,10 @@ type ProvisioningService struct {
 	webBaseURL  string
 	webClientID string
 
+	// issuerBaseURL is Keycloak's public base URL, the prefix of every
+	// realm's token issuer (WithIssuerBaseURL).
+	issuerBaseURL string
+
 	// realmOwners checks, cross-tenant, that RP-3's tenant-<slug> is not
 	// another tenant's realm (WithRealmOwners). nil skips the check.
 	realmOwners port.DedicatedRealmOwners
@@ -198,6 +202,23 @@ func (s *ProvisioningService) Drain(ctx context.Context) error {
 func (s *ProvisioningService) WithWebEntry(baseURL, clientID string) *ProvisioningService {
 	s.webBaseURL, s.webClientID = strings.TrimRight(baseURL, "/"), clientID
 	return s
+}
+
+// WithIssuerBaseURL sets Keycloak's public base URL (KEYCLOAK_PUBLIC_URL,
+// not the in-cluster admin URL) and returns s. Every shard sits behind this
+// one hostname (HLD §14.5).
+func (s *ProvisioningService) WithIssuerBaseURL(baseURL string) *ProvisioningService {
+	s.issuerBaseURL = strings.TrimRight(baseURL, "/")
+	return s
+}
+
+// issuerFor is the "iss" claim of tokens issued by realm, or "" when no base
+// URL is configured, which the event schema rejects.
+func (s *ProvisioningService) issuerFor(realm string) string {
+	if s.issuerBaseURL == "" {
+		return ""
+	}
+	return s.issuerBaseURL + "/realms/" + url.PathEscape(realm)
 }
 
 // workspaceLink is the email link for slug, or nil when the web entry is not
@@ -963,7 +984,7 @@ func (s *ProvisioningService) ProvisionDirect(ctx context.Context, idempotencyKe
 			Type: domain.EventTenantRealmReady, TenantID: req.TenantID,
 			Subject: "tenants/" + req.TenantID.String(),
 			Data: domain.TenantRealmReadyPayload{
-				TenantID: req.TenantID, Realm: realmName, KeycloakShard: shard, OIDCClients: clients,
+				TenantID: req.TenantID, Realm: realmName, Issuer: s.issuerFor(realmName), KeycloakShard: shard, OIDCClients: clients,
 			},
 		}); err != nil {
 			return err
@@ -985,7 +1006,7 @@ func (s *ProvisioningService) ProvisionDirect(ctx context.Context, idempotencyKe
 			Type: domain.EventTenantConverted, TenantID: req.TenantID,
 			Subject: "tenants/" + req.TenantID.String(),
 			Data: domain.TenantConvertedPayload{
-				TenantID: req.TenantID, Realm: realmName, Plan: req.Plan,
+				TenantID: req.TenantID, Realm: realmName, Issuer: s.issuerFor(realmName), Plan: req.Plan,
 				BillingSubscriptionID: billingSubID, UsersMigrated: 0, DirectSignup: true,
 			},
 		})
@@ -1278,7 +1299,7 @@ func (s *ProvisioningService) convertClaimed(ctx context.Context, idempotencyKey
 			Type: domain.EventTenantRealmReady, TenantID: tenantID,
 			Subject: "tenants/" + tenantID.String(),
 			Data: domain.TenantRealmReadyPayload{
-				TenantID: tenantID, Realm: realmName, KeycloakShard: shard, OIDCClients: clients,
+				TenantID: tenantID, Realm: realmName, Issuer: s.issuerFor(realmName), KeycloakShard: shard, OIDCClients: clients,
 			},
 		}); err != nil {
 			return err
@@ -1292,7 +1313,7 @@ func (s *ProvisioningService) convertClaimed(ctx context.Context, idempotencyKey
 			Subject: "tenants/" + tenantID.String(),
 			Actor:   callerActor(ctx),
 			Data: domain.TenantConvertedPayload{
-				TenantID: tenantID, Realm: realmName, Plan: req.Plan,
+				TenantID: tenantID, Realm: realmName, Issuer: s.issuerFor(realmName), Plan: req.Plan,
 				BillingSubscriptionID: billingSubID, UsersMigrated: len(sourceUsers), DirectSignup: false,
 			},
 		})

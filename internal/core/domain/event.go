@@ -97,21 +97,27 @@ type TenantIdentityProvisionedPayload struct {
 // TenantRealmReadyPayload is the frozen payload for TenantRealmReady (§25,
 // §7.5) — emitted by RP-2 or RP-3 (never for trial).
 type TenantRealmReadyPayload struct {
-	TenantID      uuid.UUID `json:"tenant_id"`
-	Realm         string    `json:"realm"`
-	KeycloakShard string    `json:"keycloak_shard"`
-	OIDCClients   []string  `json:"oidc_clients"`
+	TenantID uuid.UUID `json:"tenant_id"`
+	Realm    string    `json:"realm"`
+	// Issuer is the realm\'s token issuer (its "iss" claim), which AuthZ
+	// Enrichment keys tenant resolution on.
+	Issuer        string   `json:"issuer"`
+	KeycloakShard string   `json:"keycloak_shard"`
+	OIDCClients   []string `json:"oidc_clients"`
 }
 
 // TenantConvertedPayload is the frozen payload for TenantConverted (§25,
 // §7.5) — emitted by RP-3 (or RP-2 with direct_signup=true).
 type TenantConvertedPayload struct {
-	TenantID              uuid.UUID `json:"tenant_id"`
-	Realm                 string    `json:"realm"`
-	Plan                  string    `json:"plan"`
-	BillingSubscriptionID *string   `json:"billing_subscription_id,omitempty"`
-	UsersMigrated         int       `json:"users_migrated"`
-	DirectSignup          bool      `json:"direct_signup"`
+	TenantID uuid.UUID `json:"tenant_id"`
+	Realm    string    `json:"realm"`
+	// Issuer is the realm\'s token issuer (its "iss" claim), which AuthZ
+	// Enrichment keys tenant resolution on.
+	Issuer                string  `json:"issuer"`
+	Plan                  string  `json:"plan"`
+	BillingSubscriptionID *string `json:"billing_subscription_id,omitempty"`
+	UsersMigrated         int     `json:"users_migrated"`
+	DirectSignup          bool    `json:"direct_signup"`
 }
 
 // DirectPaidSignupPayload is the frozen payload for DirectPaidSignup (§25,

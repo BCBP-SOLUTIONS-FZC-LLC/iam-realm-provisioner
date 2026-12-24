@@ -5,6 +5,7 @@
   "required": [
     "tenant_id",
     "realm",
+    "issuer",
     "keycloak_shard",
     "oidc_clients"
   ],
@@ -16,6 +17,10 @@
     },
     "realm": {
       "type": "string"
+    },
+    "issuer": {
+      "type": "string",
+      "minLength": 1
     },
     "keycloak_shard": {
       "type": "string"

@@ -369,6 +369,8 @@ func main() {
 		tenantRealmRepo, idempotencyRepo, keycloakAdmin, tokenServiceClient, txRunner, pendingAuditRepo, sharedRealm, nil,
 	).WithLogger(log).WithConvertTimeout(envDuration("CONVERT_TIMEOUT", service.DefaultConvertTimeout)).
 		WithWebEntry(webClient.BaseURLs[0], webClient.ClientID).
+		// The issuer URL TenantRealmReady/TenantConverted publish. Dev falls back to the admin URL.
+		WithIssuerBaseURL(envOr("KEYCLOAK_PUBLIC_URL", mustEnv("KEYCLOAK_BASE_URL", appEnv))).
 		// RP-3/RP-4 welcome emails wait for O&M's PUB-1 to name the realm the users moved to (RP-D27).
 		WithWorkspaceResolver(orgMembershipClient, envDuration("CONVERT_EMAIL_REALM_SWITCH_WAIT", service.DefaultRealmSwitchWait), 0).
 		WithRealmOwners(sysRealmRepo).
@@ -735,6 +737,7 @@ func mustEnv(key, appEnv string) string {
 //nolint:gosec // G101 false positive — these are non-secret placeholder
 var devDefaultValues = map[string]string{
 	"KEYCLOAK_BASE_URL":            "http://localhost:8091",
+	"KEYCLOAK_PUBLIC_URL":          "http://localhost:8091",
 	"KEYCLOAK_ADMIN_CLIENT_SECRET": "dev-secret-change-me",
 	"ORG_MEMBERSHIP_BASE_URL":      "http://localhost:8082",
 	"TOKEN_SERVICE_BASE_URL":       "http://localhost:8083",
@@ -750,6 +753,7 @@ func validateRequiredEnv(appEnv string) {
 	}
 	reqs := []req{
 		{"KEYCLOAK_BASE_URL", true, "Keycloak Admin API base URL — RP-INV-1's sole seam"},
+		{"KEYCLOAK_PUBLIC_URL", true, "Keycloak public base URL, the prefix of every token issuer — AuthZ Enrichment cannot resolve a paid tenant if it is wrong"},
 		{"KEYCLOAK_ADMIN_CLIENT_SECRET", true, "Keycloak admin service-account credential (OpenBao via ESO in prod)"},
 		{"ORG_MEMBERSHIP_BASE_URL", true, "Org & Membership base URL — I-8 residual-MFA check, PUB-1 before RP-3/RP-4 welcome emails"},
 		{"TOKEN_SERVICE_BASE_URL", true, "Token Service base URL — TS-1/TS-4 mint/rotate handshake (§2.5, RP-17)"},

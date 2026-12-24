@@ -677,6 +677,7 @@ Coverage is measured over `./cmd/...`, `./internal/...`, `./pkg/...` (`COVER_PKG
 | `OUTBOX_POLL_INTERVAL` / `OUTBOX_BATCH_SIZE` / `OUTBOX_MAX_ATTEMPTS` / `OUTBOX_DRAIN_TIMEOUT` / `OUTBOX_RETENTION_DAYS` | `500ms` / `50` / `5` / `30s` / `8` | same | Outbox runner tunables |
 | `PROCESSED_EVENTS_TTL_DAYS` | `8` | `8` | Consumer dedup retention (deliberately > the 7-day SQS message lifetime) |
 | `KEYCLOAK_BASE_URL` | `http://localhost:8091` | — | **Required outside dev.** RP-INV-1's sole seam |
+| `KEYCLOAK_PUBLIC_URL` | `http://localhost:8091` | — | **Required outside dev.** Keycloak's public base URL, the prefix of every token issuer; published as `issuer` in `TenantRealmReady`/`TenantConverted` |
 | `KEYCLOAK_ADMIN_REALM` | `master` | `master` | |
 | `KEYCLOAK_ADMIN_CLIENT_ID` / `KEYCLOAK_ADMIN_CLIENT_SECRET` | `iam-realm-provisioner` / — | — | **`CLIENT_SECRET` required outside dev.** Keycloak admin service-account credential (OpenBao via ESO in prod, never env/image/git) |
 | `KEYCLOAK_RATE_LIMIT_RPS` | `20` | `20` | Client-side token-bucket limiter; `Wait()` blocks rather than rejecting |

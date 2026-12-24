@@ -694,20 +694,22 @@ components:
     TenantRealmReadyPayload:
       type: object
       additionalProperties: true
-      required: [tenant_id, realm, keycloak_shard, oidc_clients]
+      required: [tenant_id, realm, issuer, keycloak_shard, oidc_clients]
       properties:
         tenant_id: { type: string, format: uuid }
         realm: { type: string }
+        issuer: { type: string, minLength: 1, description: "Token issuer (iss) of the realm: KEYCLOAK_PUBLIC_URL/realms/{realm}." }
         keycloak_shard: { type: string }
         oidc_clients: { type: array, items: { type: string } }
 
     TenantConvertedPayload:
       type: object
       additionalProperties: true
-      required: [tenant_id, realm, plan, users_migrated, direct_signup]
+      required: [tenant_id, realm, issuer, plan, users_migrated, direct_signup]
       properties:
         tenant_id: { type: string, format: uuid }
         realm: { type: string }
+        issuer: { type: string, minLength: 1, description: "Token issuer (iss) of the realm: KEYCLOAK_PUBLIC_URL/realms/{realm}." }
         plan: { type: string, enum: [starter, pro, enterprise] }
         billing_subscription_id: { type: string }
         users_migrated: { type: integer, minimum: 0 }
