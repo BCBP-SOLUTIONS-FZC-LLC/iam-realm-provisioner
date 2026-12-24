@@ -134,20 +134,25 @@ func (c *Client) ListMemberRoles(ctx context.Context, tenantID, userID uuid.UUID
 	return proj.RoleIDs, levels, nil
 }
 
-// roleHoldersResponse is the subset of O&M's member-list response that
-// this client reads.
+// roleHoldersResponse is the subset of O&M's ADR-0009 role-member response
+// that this client reads (GET /internal/tenants/:id/roles/:role_id/members,
+// MembersByRoleResponse — {members:[{user_id, role_id, role_name, granted_at}]}).
 type roleHoldersResponse struct {
 	Members []struct {
 		UserID uuid.UUID `json:"user_id"`
 	} `json:"members"`
 }
 
-// ListRoleHolders calls O&M's
-// GET /api/v1/internal/tenants/:id/members?role_id=<uuid>
-// and returns the Keycloak user IDs of all current holders of roleID in
-// tenantID (ADR-0009 Option C).
+// ListRoleHolders calls O&M's ADR-0009 role-member endpoint
+// GET /api/v1/internal/tenants/:id/roles/:role_id/members (iam-system,
+// MembersByRoleResponse) and returns the Keycloak user IDs of all current
+// holders of roleID in tenantID. Used by the RoleCatalogChanged consumer
+// to fan out SyncRequiresMfa when a role's requires_mfa flag changes.
+//
+// NOTE: do NOT call the query-param form /members?role_id= (I-21) —
+// that route is restricted to notification-system as of O&M rev 2.74.
 func (c *Client) ListRoleHolders(ctx context.Context, tenantID, roleID uuid.UUID) ([]uuid.UUID, error) {
-	url := fmt.Sprintf("%s/api/v1/internal/tenants/%s/members?role_id=%s", c.baseURL, tenantID, roleID)
+	url := fmt.Sprintf("%s/api/v1/internal/tenants/%s/roles/%s/members", c.baseURL, tenantID, roleID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 	if err != nil {
 		return nil, err
@@ -283,6 +288,15 @@ func (c *Client) SetAutomationPrincipalID(ctx context.Context, tenantID, keycloa
 	defer httpx.CloseBody(c.log, resp.Body)
 
 	if resp.StatusCode == http.StatusNoContent {
+		return nil
+	}
+	// 404 is expected during RP-1/RP-2: O&M's tenant row may not exist yet
+	// when SetAutomationPrincipalID races with TenantIdentityProvisioned
+	// consumer. The LLD (rev 1.64 §2.5) explicitly says this is "expected
+	// and silently ignored". Callers are already fail-open (they log a warn
+	// and continue), but returning an error here caused spurious WARN logs
+	// on every RP-1/RP-2 invocation.
+	if resp.StatusCode == http.StatusNotFound {
 		return nil
 	}
 	return domain.NewError(domain.ErrOrgMembershipUnavailable, "set automation principal failed").WithDetails(map[string]any{"status": resp.StatusCode})

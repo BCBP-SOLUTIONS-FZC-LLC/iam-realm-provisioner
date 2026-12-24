@@ -25,8 +25,8 @@ type OrgMembershipClient interface {
 	// each role's requires_mfa flag via the CatalogClient.
 	ListMemberRoles(ctx context.Context, tenantID, userID uuid.UUID) (roleIDs []uuid.UUID, deptLevels []string, err error)
 
-	// ListRoleHolders calls O&M's
-	// GET /api/v1/internal/tenants/:id/members?role_id=<uuid>
+	// ListRoleHolders calls O&M's ADR-0009 role-member endpoint
+	// GET /api/v1/internal/tenants/:id/roles/:role_id/members (iam-system)
 	// and returns the Keycloak user IDs of all current holders of roleID in
 	// tenantID. Used by the RoleCatalogChanged consumer to sync MFA across
 	// all role holders when a role's requires_mfa flag changes.

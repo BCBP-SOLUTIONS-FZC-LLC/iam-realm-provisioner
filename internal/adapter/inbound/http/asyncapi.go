@@ -139,6 +139,44 @@ type asyncProp struct {
 	Items   *asyncProp `yaml:"items"`
 }
 
+// UnmarshalYAML handles `type` being either a YAML scalar ("string") or a
+// YAML sequence (["string", "null"]) — the latter is valid JSON Schema
+// draft-07 for nullable fields. Sequences are joined as "string | null" for
+// display in the rendered AsyncAPI page.
+func (p *asyncProp) UnmarshalYAML(value *yaml.Node) error {
+	var raw struct {
+		Type    yaml.Node  `yaml:"type"`
+		Format  string     `yaml:"format"`
+		Desc    string     `yaml:"description"`
+		Example any        `yaml:"example"`
+		Enum    []string   `yaml:"enum"`
+		Ref     string     `yaml:"$ref"`
+		Items   *asyncProp `yaml:"items"`
+	}
+	if err := value.Decode(&raw); err != nil {
+		return err
+	}
+	switch raw.Type.Kind {
+	case yaml.ScalarNode:
+		p.Type = raw.Type.Value
+	case yaml.SequenceNode:
+		parts := make([]string, 0, len(raw.Type.Content))
+		for _, n := range raw.Type.Content {
+			if n.Kind == yaml.ScalarNode {
+				parts = append(parts, n.Value)
+			}
+		}
+		p.Type = strings.Join(parts, " | ")
+	}
+	p.Format = raw.Format
+	p.Desc = raw.Desc
+	p.Example = raw.Example
+	p.Enum = raw.Enum
+	p.Ref = raw.Ref
+	p.Items = raw.Items
+	return nil
+}
+
 // ── Handler ───────────────────────────────────────────────────────────────────
 
 // AsyncAPIHandler renders an interactive event-catalog page for this

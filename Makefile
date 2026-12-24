@@ -447,9 +447,8 @@ extract-schemas:
 # schema-validate: validate AsyncAPI spec + event schemas — 8 passes:
 # (1) structure, (2) draft-07, (3) enum drift, (4) lifecycle annotations,
 # (5) open-schema guard, (6) consumer strict-mode, (7) coverage, (8) AsyncAPI structure.
-# No AWS credentials needed. Pass 4 only warns (does not fail) on schemas with
-# no x-lifecycle annotation — this service's 9 events are frozen (LLD §25)
-# and deliberately carry none yet (see ARCHITECTURE.md).
+# No AWS credentials needed. Pass 4 checks x-lifecycle annotations on all messages;
+# all 10 previously-warned messages now carry x-lifecycle: {status: active}.
 .PHONY: schema-validate
 schema-validate: extract-schemas
 	docker run --rm --platform=linux/amd64 \

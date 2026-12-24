@@ -131,6 +131,9 @@ env:
   SQS_MEMBERSHIP_REALM_CONCURRENCY: "4"
   SQS_TENANT_REALM_CONCURRENCY: "4"
   SQS_BILLING_REALM_CONCURRENCY: "2"
+  # catalog-realm-q concurrency (ADR-0009 Option C). Active only when
+  # SQS_CATALOG_REALM_QUEUE_URL is set; ignored otherwise.
+  SQS_CATALOG_REALM_CONCURRENCY: "2"
   # Shared consumer tuning for all three queues, read by platform-events'
   # eventcfg.LoadSQS (internal/adapter/inbound/sqspipeline fills the same
   # values as defaults when unset). SQS_MAX_RECEIVE_COUNT must stay below the
@@ -247,6 +250,13 @@ env:
   # Org & Membership — I-8 residual-MFA-requirement check.
   ORG_MEMBERSHIP_BASE_URL: "http://iam-org-membership.iam.svc.cluster.local"
 
+  # Catalog Admin — CAT-I3 single-role lookup for ADR-0009 Option C dynamic
+  # MFA rules (§5.10). Optional: when unset the residual-MFA check falls back
+  # to the hardcoded O&M HasResidualMFARequirement path. Must be paired with
+  # SQS_CATALOG_REALM_QUEUE_URL (envFromSecretOptional) for full Option C.
+  CATALOG_BASE_URL: "http://iam-catalog-admin.iam.svc.cluster.local"
+  CATALOG_TIMEOUT_MS: "5000"
+
   # Token Service — TS-1/TS-4 mint/rotate handshake (§2.5, RP-17). REQUIRED:
   # validateRequiredEnv panics at startup outside dev when it is empty.
   TOKEN_SERVICE_BASE_URL: "http://iam-token-service.iam.svc.cluster.local"
@@ -335,8 +345,11 @@ envFromSecret:
 # Secret-held env vars that may be absent (secretKeyRef optional: true): a
 # missing key leaves the variable unset instead of failing the pod.
 # SMTP_PASSWORD is the SES SMTP password; set it together with SMTP_USER.
+# SQS_CATALOG_REALM_QUEUE_URL is optional — unset disables the catalog-realm-q
+# consumer and falls back to hardcoded MFA role set (ADR-0009 Option C).
 envFromSecretOptional:
   - SMTP_PASSWORD
+  - SQS_CATALOG_REALM_QUEUE_URL
 
 # existingSecret — preferred for production. Set to the name of a
 # pre-existing Kubernetes Secret whose keys match envFromSecret. When set,
@@ -365,6 +378,7 @@ secretValues:
   SQS_MEMBERSHIP_REALM_QUEUE_URL: ""
   SQS_TENANT_REALM_QUEUE_URL: ""
   SQS_BILLING_REALM_QUEUE_URL: ""
+  SQS_CATALOG_REALM_QUEUE_URL: ""
   DOCS_AUTH_TOKEN: ""
   SMTP_PASSWORD: ""
 

@@ -586,8 +586,9 @@ func TestListRoleHolders_RequestShapeAndHeaders(t *testing.T) {
 	_, err := c.ListRoleHolders(context.Background(), tenantID, roleID)
 	require.NoError(t, err)
 
-	assert.Equal(t, fmt.Sprintf("/api/v1/internal/tenants/%s/members", tenantID), gotPath)
-	assert.Equal(t, fmt.Sprintf("role_id=%s", roleID), gotQuery)
+	// ADR-0009: path-segment form, not query-param (I-21 is notification-system only)
+	assert.Equal(t, fmt.Sprintf("/api/v1/internal/tenants/%s/roles/%s/members", tenantID, roleID), gotPath)
+	assert.Empty(t, gotQuery)
 	assert.Equal(t, domain.SystemActorID, gotHeaders.Get("x-user-id"))
 	assert.Equal(t, tenantID.String(), gotHeaders.Get("x-tenant-id"))
 	assert.Equal(t, "iam-system", gotHeaders.Get("x-tenant-roles"))

@@ -16,7 +16,10 @@
       "format": "uuid"
     },
     "tenant_id": {
-      "type": "string",
+      "type": [
+        "string",
+        "null"
+      ],
       "format": "uuid"
     },
     "name": {

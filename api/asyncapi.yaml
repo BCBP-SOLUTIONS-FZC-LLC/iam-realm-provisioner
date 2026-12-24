@@ -193,6 +193,28 @@ servers:
       raw usage (keeping period totals) on TenantOffboarded, and resumes a
       reactivated tenant on TenantReactivated (CD-49).
 
+  sqsTenantAuthZ:
+    host: "sqs.ap-south-1.amazonaws.com"
+    protocol: sqs
+    description: |
+      Queue: tenant-authz-q  |  DLQ: tenant-authz-q-dlq  (maxReceiveCount=5)
+      SNS subscription filter: EventType IN [TenantConverted, TenantRealmReady,
+        TenantSuspended, TenantReactivated, TenantOffboarded, TrialExpired,
+        TrialReactivated]
+      Note: TenantSettingChanged (produced by Core/O&M on this same topic, not by
+      this service) is also in the provisioned filter — documented in AuthZ
+      Enrichment's own asyncapi.yaml.
+      Source topic: iam.tenant.events (this service).
+      Owner: IAM AuthZ Enrichment (`iam` namespace). The SNS subscription and its
+      filter policy are owned by IAM (not by this service).
+      Purpose: AuthZ Enrichment invalidates ae:tenant/{ae:realm} Valkey cache entries
+      on every tenant lifecycle event so the next Check rebuilds from I-8 with fresh
+      plan, subscription_status, residency_mode and feature_flags. TenantConverted and
+      TenantRealmReady additionally update the in-process realm→tenant map
+      (ae:realm:{issuer}). A missing TenantSuspended entry in the provisioned filter
+      leaves AuthZ serving a stale Allow for up to AE_CTX_TTL (60s) after an operator
+      suspension — the highest-impact missing filter entry (G-14).
+
 channels:
   iamTenantEvents:
     address: "iam-tenant-events"
@@ -504,6 +526,8 @@ components:
 
     TenantSuspended:
       title: TenantSuspended
+      x-lifecycle:
+        status: active
       tags:
         - $ref: '#/components/tags/published'
       traits:
@@ -513,6 +537,8 @@ components:
 
     TenantOffboarded:
       title: TenantOffboarded
+      x-lifecycle:
+        status: active
       description: >-
         Caution — `export_s3_key` points to the encrypted realm export, which
         contains user data. Treat the key as sensitive: never log it, and keep
@@ -526,6 +552,8 @@ components:
 
     TenantReactivated:
       title: TenantReactivated
+      x-lifecycle:
+        status: active
       description: >-
         Produced by this service (source=operator only). See
         BillingTenantReactivated for the consumed counterpart (RP-D13).
@@ -541,6 +569,8 @@ components:
 
     DepartmentMembershipGranted:
       title: DepartmentMembershipGranted
+      x-lifecycle:
+        status: active
       description: Consumed only — canonical schema owned by iam-org-membership's own AsyncAPI spec. additionalProperties left open.
       tags:
         - $ref: '#/components/tags/consumed'
@@ -551,6 +581,8 @@ components:
 
     DepartmentMembershipLevelChanged:
       title: DepartmentMembershipLevelChanged
+      x-lifecycle:
+        status: active
       description: Consumed only — canonical schema owned by iam-org-membership.
       tags:
         - $ref: '#/components/tags/consumed'
@@ -561,6 +593,8 @@ components:
 
     TenantRoleGranted:
       title: TenantRoleGranted
+      x-lifecycle:
+        status: active
       description: Consumed only — canonical schema owned by iam-org-membership.
       tags:
         - $ref: '#/components/tags/consumed'
@@ -571,6 +605,8 @@ components:
 
     TenantRoleRevoked:
       title: TenantRoleRevoked
+      x-lifecycle:
+        status: active
       description: Consumed only — canonical schema owned by iam-org-membership.
       tags:
         - $ref: '#/components/tags/consumed'
@@ -581,6 +617,8 @@ components:
 
     TrialStarted:
       title: TrialStarted
+      x-lifecycle:
+        status: active
       description: Consumed only — canonical schema owned by iam-org-membership.
       tags:
         - $ref: '#/components/tags/consumed'
@@ -591,6 +629,8 @@ components:
 
     BillingTenantReactivated:
       title: TenantReactivated (billing.events)
+      x-lifecycle:
+        status: active
       description: Consumed only — Billing's own TenantReactivated (source=billing), distinct topic from this service's produced TenantReactivated (RP-D13).
       tags:
         - $ref: '#/components/tags/consumed'
@@ -601,6 +641,8 @@ components:
 
     RoleCatalogChanged:
       title: RoleCatalogChanged
+      x-lifecycle:
+        status: active
       description: >-
         Consumed only — Catalog / Admin Config Service owns this schema
         (ADR-0009 Option C). Published on iam.catalog.events. Signals that a
@@ -824,7 +866,7 @@ components:
       required: [role_id, name, requires_mfa, is_active, change_type]
       properties:
         role_id: { type: string, format: uuid }
-        tenant_id: { type: string, format: uuid }
+        tenant_id: { type: [string, "null"], format: uuid }
         name: { type: string, minLength: 1 }
         requires_mfa: { type: boolean }
         is_active: { type: boolean }
