@@ -167,6 +167,9 @@ env:
   # Keycloak (RP-INV-1 — the sole seam, internal/adapter/outbound/keycloak/).
   # KEYCLOAK_ADMIN_CLIENT_SECRET lives in envFromSecret below.
   KEYCLOAK_BASE_URL: "http://keycloak.iam.svc.cluster.local"
+  # Public base URL, the prefix of every token issuer ({url}/realms/{realm}).
+  # Must equal what Keycloak puts in "iss" on every shard.
+  KEYCLOAK_PUBLIC_URL: "https://auth.bcbpsolutions.com"
   KEYCLOAK_ADMIN_REALM: "master"
   KEYCLOAK_ADMIN_CLIENT_ID: "iam-realm-provisioner"
   KEYCLOAK_RATE_LIMIT_RPS: "20"

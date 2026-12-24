@@ -6,6 +6,10 @@ This service has never been deployed to any environment — there is no released
 
 ## [Unreleased]
 
+### Fixed (2026-12-25 — issuer URL on realm events, LLD rev 1.67)
+
+- **`TenantRealmReady` and `TenantConverted` carry `issuer`.** AuthZ Enrichment matches tokens by their `iss` URL and could not do so from the bare realm name. New required setting `KEYCLOAK_PUBLIC_URL` (the public base URL, not the in-cluster `KEYCLOAK_BASE_URL`); it must equal what Keycloak puts in `iss`.
+
 ### Fixed (2026-12-24 — cross-service compatibility audit: ADR-0009 Option C, O&M, Catalog Admin, Audit Log)
 
 - **`ListRoleHolders` was calling the wrong O&M endpoint (critical — ADR-0009 Option C fan-out broken).** `internal/adapter/outbound/orgmembership/client.go` called `GET /api/v1/internal/tenants/:id/members?role_id=<uuid>` (I-21), which is restricted to `notification-system` as of O&M rev 2.74. RP sends `iam-system` → 403 on every `RoleCatalogChanged` fan-out call → Keycloak MFA sync silently failed for all role holders. Fixed to call the correct ADR-0009 §5 route: `GET /api/v1/internal/tenants/:id/roles/:role_id/members` (`iam-system`, `MembersByRoleResponse{members:[{user_id,...}]}`). Response decoder already matched; test assertions updated.

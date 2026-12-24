@@ -79,6 +79,7 @@ docker run -d --name "$SERVER_NAME" --network host \
   -e SYSTEM_DATABASE_URL="postgres://realm_provisioner_migrator:realm_provisioner_migrator_dev_password@localhost:5432/provisioner?sslmode=disable" \
   -e MIGRATION_DATABASE_URL="postgres://realm_provisioner_migrator:realm_provisioner_migrator_dev_password@localhost:5432/provisioner?sslmode=disable" \
   -e KEYCLOAK_BASE_URL="http://localhost:1" \
+  -e KEYCLOAK_PUBLIC_URL="http://localhost:1" \
   -e KEYCLOAK_ADMIN_CLIENT_SECRET="ci-smoke-placeholder" \
   -e SNS_TOPIC_TENANT_ARN="arn:aws:sns:ap-south-1:000000000000:iam-tenant-events" \
   -e SQS_MEMBERSHIP_REALM_QUEUE_URL="" \
