@@ -16,6 +16,9 @@ rendered environment (helm-check.sh runs it for base+staging and base+prod):
     * namespace rules: exactly [iam, observability] — never gateway,
       billing, commercial or bff
     * no other rule
+    * with tokenIssuerCaller.enabled: the issuer gets exactly GET
+      /api/v1/internal/realms/* (RP-19), plus a second DENY policy refusing it
+      every other method and path
   NetworkPolicy (L4), every NetworkPolicy in the render
     * billing admitted only together with pod label commercial-billing
     * bff admitted only together with pod label bff-signup
@@ -54,6 +57,9 @@ TRUST_DOMAIN_KEY = ("commercialCallers", "istio", "trustDomain")
 
 BILLING_NS, BILLING_SA, BILLING_POD = "billing", "commercial-billing", "commercial-billing"
 BFF_NS, BFF_SA, BFF_POD = "bff", "bff-signup", "bff-signup"
+# The issuer chart's ServiceAccount and pod label (platform-token-issuer). Its
+# namespace is not pinned: ADR-0010 D-13 is open.
+ISSUER_SA, ISSUER_POD = "platform-token-issuer", "platform-token-issuer"
 ALLOWED_CALLER_NAMESPACES = {"iam", "observability"}
 FORBIDDEN_CALLER_NAMESPACES = {"gateway", "billing", "commercial", "bff"}
 NS_LABEL = "kubernetes.io/metadata.name"
@@ -86,8 +92,12 @@ BILLING_ONLY_ROUTES = {
     ("POST", "/api/v1/internal/tenants/:id/revert-conversion"),  # RP-4
 }
 DENY_OPS = {("POST", "*/revert-conversion")}
+ISSUER_PATH = "/api/v1/internal/realms/*"
+ISSUER_OPS = {("GET", ISSUER_PATH)}
+ISSUER_ROUTES = {("GET", "/api/v1/internal/realms/:realm/tenant")}  # RP-19
 COMMERCIAL_GROUP_MIDDLEWARES = ("RequireSystemOrCommercial", "RequireCommercialSystem")
 BILLING_ONLY_GROUP_MIDDLEWARE = "RequireCommercialSystem"
+ISSUER_GROUP_MIDDLEWARE = "RequireSystemOrTokenIssuer"
 
 
 def merge(base, overlay):
@@ -140,6 +150,28 @@ def ops_of(rule, errors, who):
     return ops
 
 
+def check_issuer_deny(docs, principal, errors):
+    """With the issuer enabled, one DENY policy must refuse its principal every
+    path but RP-19's and every method but GET. Returns the remaining docs."""
+    def is_issuer(d):
+        return (d.get("kind") == "AuthorizationPolicy"
+                and (d.get("metadata") or {}).get("name", "").endswith("-token-issuer-rp19-only"))
+    pols = [d for d in docs if is_issuer(d)]
+    if principal is None:
+        if pols:
+            errors.append("AuthorizationPolicy: token-issuer DENY rendered while tokenIssuerCaller is disabled")
+    elif len(pols) != 1:
+        errors.append(f"AuthorizationPolicy: expected exactly 1 token-issuer DENY policy, found {len(pols)}")
+    else:
+        spec = pols[0].get("spec") or {}
+        want = [{"from": [{"source": {"principals": [principal]}}],
+                 "to": [{"operation": {"notPaths": [ISSUER_PATH]}},
+                        {"operation": {"notMethods": ["GET"]}}]}]
+        if spec.get("action") != "DENY" or spec.get("rules") != want:
+            errors.append(f"AuthorizationPolicy: token-issuer DENY must be {want}, got {spec.get('rules')}")
+    return [d for d in docs if not is_issuer(d)]
+
+
 def check_deny_policy(docs, trust_domain, errors):
     """Exactly one DENY policy: POST */revert-conversion from every principal
     but Billing's. Returns its (method, path) pairs, or None."""
@@ -165,7 +197,7 @@ def check_deny_policy(docs, trust_domain, errors):
     return ops
 
 
-def check_authorization_policy(docs, trust_domain, errors):
+def check_authorization_policy(docs, trust_domain, errors, issuer=None):
     pols = [d for d in docs if d.get("kind") == "AuthorizationPolicy"
             and (d.get("spec") or {}).get("action", "ALLOW") != "DENY"]
     if len(pols) != 1:
@@ -220,6 +252,11 @@ def check_authorization_policy(docs, trust_domain, errors):
             errors.append(f"AuthorizationPolicy: no rule for the {label} principal {principal}")
         elif got != want:
             errors.append(f"AuthorizationPolicy: {label} ({principal}) gets {sorted(got)}, expected exactly {sorted(want)}")
+    if issuer is not None:
+        got = by_principal.pop(issuer, None)
+        rendered["issuer"] = got or set()
+        if got != ISSUER_OPS:
+            errors.append(f"AuthorizationPolicy: token issuer ({issuer}) gets {sorted(got or [])}, expected exactly {sorted(ISSUER_OPS)}")
     for principal in sorted(by_principal):
         errors.append(f"AuthorizationPolicy: unexpected principal rule {principal}")
     return rendered
@@ -238,7 +275,7 @@ def peer_namespace(peer, who, errors):
     return labels.get(NS_LABEL, "*")
 
 
-def check_network_policies(docs, service_port, errors):
+def check_network_policies(docs, service_port, errors, issuer_ns=None):
     nps = [d for d in docs if d.get("kind") == "NetworkPolicy"]
     if not nps:
         errors.append("NetworkPolicy: none rendered")
@@ -272,6 +309,12 @@ def check_network_policies(docs, service_port, errors):
                         if ports != {service_port}:
                             errors.append(f"{who}: {target_ns} admitted on ports {sorted(ports, key=str)}, expected [{service_port}]")
                         admitted[target_ns] = True
+    if issuer_ns is not None:
+        peers = [p for np in nps for r in (np.get("spec") or {}).get("ingress") or []
+                 for p in r.get("from") or []
+                 if ((p.get("namespaceSelector") or {}).get("matchLabels") or {}).get(NS_LABEL) == issuer_ns]
+        if not peers or any(not (p.get("podSelector") or {}).get("matchLabels") for p in peers):
+            errors.append(f"NetworkPolicy: token issuer in {issuer_ns} must be admitted, by pod selector only")
     for ns, pod in ((BILLING_NS, BILLING_POD), (BFF_NS, BFF_POD)):
         if not admitted[ns]:
             errors.append(f"NetworkPolicy: {ns}/{pod} is not admitted to the API port (expected by CD-19 / BFF-1)")
@@ -286,7 +329,7 @@ def parse_router(path, errors):
     groups = {"r": ("", "")}
     for var, prefix, rest in GROUP_RE.findall(src):
         groups[var] = (prefix, rest)
-    routes, commercial, billing_only = set(), set(), set()
+    routes, commercial, billing_only, issuer = set(), set(), set(), set()
     for var, method, sub in ROUTE_RE.findall(src):
         if var not in groups:
             errors.append(f"router.go: route {method} {sub} on unknown group {var!r}")
@@ -298,16 +341,20 @@ def parse_router(path, errors):
             commercial.add((method, full))
         if BILLING_ONLY_GROUP_MIDDLEWARE + "()" in mw:
             billing_only.add((method, full))
+        if ISSUER_GROUP_MIDDLEWARE + "()" in mw:
+            issuer.add((method, full))
     if not routes:
         errors.append("router.go: no routes parsed — the parser is out of date")
-    return routes, commercial, billing_only
+    return routes, commercial, billing_only, issuer
 
 
 def check_app_layer(router_path, rendered_ops, deny_ops, errors):
     """rendered_ops: the (method, path) pairs each Istio principal rule
     actually grants in this render (None when no policy rendered);
     deny_ops: the DENY policy's pairs (None when it did not render)."""
-    routes, commercial, billing_only = parse_router(router_path, errors)
+    routes, commercial, billing_only, issuer = parse_router(router_path, errors)
+    if issuer != ISSUER_ROUTES:
+        errors.append(f"router.go: token-issuer group registers {sorted(issuer)}, expected exactly {sorted(ISSUER_ROUTES)}")
     if commercial != BILLING_ROUTES:
         errors.append(f"router.go: commercial-system groups register {sorted(commercial)}, expected exactly {sorted(BILLING_ROUTES)}")
     if billing_only != BILLING_ONLY_ROUTES:
@@ -316,6 +363,8 @@ def check_app_layer(router_path, rendered_ops, deny_ops, errors):
     if rendered_ops is not None:
         checks += [("Billing", rendered_ops["billing"], BILLING_ROUTES),
                    ("Signup BFF", rendered_ops["bff"], BFF_ROUTES)]
+        if "issuer" in rendered_ops:
+            checks.append(("token issuer", rendered_ops["issuer"], ISSUER_ROUTES))
     if deny_ops is not None:
         checks.append(("DENY (RP-4 Billing-only)", deny_ops, BILLING_ONLY_ROUTES))
     for label, ops, want in checks:
@@ -343,9 +392,18 @@ def main():
 
     docs = [d for d in yaml.safe_load_all(sys.stdin) if isinstance(d, dict)]
     errors = []
-    ops = check_authorization_policy(docs, trust_domain, errors)
+    issuer, issuer_ns = None, None
+    if dig(values, ("tokenIssuerCaller", "enabled")):
+        issuer_ns = dig(values, ("tokenIssuerCaller", "namespace"))
+        sa = dig(values, ("tokenIssuerCaller", "serviceAccountName"))
+        issuer = f"{trust_domain}/ns/{issuer_ns}/sa/{sa}"
+        pod = (dig(values, ("tokenIssuerCaller", "podSelector")) or {}).get(POD_LABEL)
+        if sa != ISSUER_SA or pod != ISSUER_POD:
+            errors.append(f"values: tokenIssuerCaller admits serviceaccount {sa!r} / pod {pod!r}, expected {ISSUER_SA!r} / {ISSUER_POD!r}")
+    ops = check_authorization_policy(docs, trust_domain, errors, issuer)
+    docs = check_issuer_deny(docs, issuer, errors)
     deny_ops = check_deny_policy(docs, trust_domain, errors)
-    check_network_policies(docs, service_port, errors)
+    check_network_policies(docs, service_port, errors, issuer_ns)
     check_app_layer(args.router, ops, deny_ops, errors)
 
     if errors:

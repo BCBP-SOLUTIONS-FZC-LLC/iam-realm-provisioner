@@ -378,7 +378,7 @@ func main() {
 		WithOrgMembership(orgMembershipClient) // I-23: register automation sub after every mintPlatformAutomation (§6.2.3.10)
 	lifecycleSvc := service.NewLifecycleService(
 		tenantRealmRepo, idempotencyRepo, keycloakAdmin, txRunner, sharedRealm,
-	).WithLogger(log).WithIdpConfigs(idpConfigRepo)
+	).WithLogger(log).WithIdpConfigs(idpConfigRepo).WithRealmDirectory(sysRealmRepo)
 	mfaSvc := service.NewMfaService(tenantRealmRepo, keycloakAdmin, orgMembershipClient).WithLogger(log)
 	if catalogClient != nil {
 		mfaSvc = mfaSvc.WithCatalogClient(catalogClient)

@@ -53,7 +53,7 @@ permissions:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
-  SCHEMA_GOV_IMAGE: ghcr.io/bcbp-solutions-fzc-llc/platform-schemagov:0.4
+  SCHEMA_GOV_IMAGE: ghcr.io/bcbp-solutions-fzc-llc/platform-schemagov:0.5
 
 jobs:
   health-review:
@@ -84,9 +84,9 @@ jobs:
       # even after docker/login-action succeeds. The package's own Dockerfile is
       # just `pip install .` of this same source; GO_PRIVATE_TOKEN (already used
       # for private Go modules) authorizes the git clone. Same as iam-token-service.
-      - name: Install schema-gov (platform-schemagov v0.4.0)
+      - name: Install schema-gov (platform-schemagov v0.5.0)
         run: |
-          pip install --no-cache-dir "git+https://x-access-token:${{ secrets.GO_PRIVATE_TOKEN }}@github.com/BCBP-SOLUTIONS-FZC-LLC/platform-schemagov.git@v0.4.0"
+          pip install --no-cache-dir "git+https://x-access-token:${{ secrets.GO_PRIVATE_TOKEN }}@github.com/BCBP-SOLUTIONS-FZC-LLC/platform-schemagov.git@v0.5.0"
 
       # ── 1. Lifecycle lint ────────────────────────────────────────────────────
       # Runs schema-gov validate (all 8 passes, including Pass 4 lifecycle) via

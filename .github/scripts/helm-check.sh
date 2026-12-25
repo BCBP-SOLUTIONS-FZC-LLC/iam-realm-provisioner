@@ -136,13 +136,13 @@ run_combo "base+prod"    -f "${CHART_DIR}/values-prod.yaml"
 # ── Step 3: CD-19 access matrix (staging + prod) ──────────────────────────
 # check_access_matrix <label> <overlay-values-file>
 check_access_matrix() {
-  local label="$1" overlay="$2"
+  local label="$1" overlay="$2" extra="${3:-}"
   echo "::group::CD-19 access matrix [${label}]"
   local rendered
   if ! rendered=$(helm template "${RELEASE_NAME}" "${CHART_DIR}" \
       "${SHARED_SETS[@]}" \
       --namespace "${NAMESPACE}" \
-      -f "${BASE_VALUES}" -f "${overlay}" 2>&1); then
+      -f "${BASE_VALUES}" -f "${overlay}" ${extra:+-f "${extra}"} 2>&1); then
     echo "::error file=${CHART_DIR},title=CD-19 access matrix [${label}]::helm template failed — output below"
     printf '%s\n' "${rendered}"
     FAILED=1
@@ -150,7 +150,7 @@ check_access_matrix() {
     return
   fi
   if ! printf '%s\n' "${rendered}" | python3 .github/scripts/check-cd19-access-matrix.py \
-      --label "${label}" --values "${BASE_VALUES}" --values "${overlay}"; then
+      --label "${label}" --values "${BASE_VALUES}" --values "${overlay}" ${extra:+--values "${extra}"}; then
     FAILED=1
   fi
   echo "::endgroup::"
@@ -162,7 +162,37 @@ if ! python3 -c 'import yaml' 2>/dev/null; then
 else
   check_access_matrix "base+staging" "${CHART_DIR}/values-staging.yaml"
   check_access_matrix "base+prod"    "${CHART_DIR}/values-prod.yaml"
+  # The token issuer caller is off in every environment; render it on so its
+  # RP-19-only rules are checked before anyone enables it.
+  check_access_matrix "base+prod+token-issuer" "${CHART_DIR}/values-prod.yaml" \
+    ".github/scripts/values-token-issuer-check.yaml"
 fi
+
+# ── Step 4: tokenIssuerCaller render guards ───────────────────────────────
+# check_render_refused <label> <expected message> [helm flags...]
+check_render_refused() {
+  local label="$1" want="$2"; shift 2
+  local out
+  if out=$(helm template "${RELEASE_NAME}" "${CHART_DIR}" \
+      "${SHARED_SETS[@]}" --namespace "${NAMESPACE}" -f "${BASE_VALUES}" "$@" 2>&1); then
+    echo "::error title=render guard [${label}]::helm template succeeded, expected it to be refused"
+    FAILED=1
+  elif ! grep -qF "${want}" <<<"${out}"; then
+    echo "::error title=render guard [${label}]::refused without '${want}' — output below"
+    printf '%s\n' "${out}"
+    FAILED=1
+  else
+    echo "  ✔  render guard [${label}]"
+  fi
+}
+
+ISSUER_ON=(-f "${CHART_DIR}/values-prod.yaml" --set tokenIssuerCaller.enabled=true)
+check_render_refused "token issuer without Istio" "requires commercialCallers.istio.enabled" \
+  --set tokenIssuerCaller.enabled=true --set commercialCallers.istio.enabled=false
+check_render_refused "token issuer without namespace" "tokenIssuerCaller.namespace is required" \
+  "${ISSUER_ON[@]}" --set tokenIssuerCaller.namespace=
+check_render_refused "token issuer without podSelector" "tokenIssuerCaller.podSelector is required" \
+  "${ISSUER_ON[@]}" --set tokenIssuerCaller.podSelector=null
 
 # ── Final result ──────────────────────────────────────────────────────────
 if [ "${FAILED}" -ne 0 ]; then

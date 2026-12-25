@@ -1,4 +1,12 @@
-{{- if and .Values.commercialCallers.istio.enabled (or .Values.commercialCallers.enabled .Values.signupBffCaller.enabled) }}
+{{- if .Values.tokenIssuerCaller.enabled }}
+{{- if not .Values.commercialCallers.istio.enabled }}
+{{- fail "tokenIssuerCaller.enabled requires commercialCallers.istio.enabled: only the mesh can limit the token issuer to RP-19." }}
+{{- end }}
+{{- if not .Values.tokenIssuerCaller.namespace }}
+{{- fail "tokenIssuerCaller.namespace is required when tokenIssuerCaller.enabled." }}
+{{- end }}
+{{- end }}
+{{- if and .Values.commercialCallers.istio.enabled (or .Values.commercialCallers.enabled .Values.signupBffCaller.enabled .Values.tokenIssuerCaller.enabled) }}
 {{- if not .Values.commercialCallers.istio.existingCallerNamespaces }}
 {{- fail "commercialCallers.istio.existingCallerNamespaces is required when the Istio AuthorizationPolicy renders: it is an ALLOW policy, so every caller not listed (same-namespace IAM services, observability) would be denied." }}
 {{- end }}
@@ -30,6 +38,8 @@
 #      (mirrors the NetworkPolicy same-namespace and metrics rules)
 #   2. billing namespace / commercial-billing SA → RP-3/RP-4/RP-11 only
 #   3. bff namespace / bff-signup SA → RP-1/RP-2 only (exact paths)
+#   4. token issuer SA (tokenIssuerCaller) → RP-19 only, with its own DENY
+#      policy on everything else (rendered at the end of this file)
 # plus a second, DENY policy (below): POST */revert-conversion (RP-4) from any
 # principal but Billing's — rule 1 would otherwise admit iam-system to it.
 #
@@ -109,6 +119,18 @@ spec:
             paths:
               - "*/realm"
     {{- end }}
+    {{- if .Values.tokenIssuerCaller.enabled }}
+    # ── Token issuer → RP-19 only (ADR-0010) ──────────────────────────────
+    - from:
+        - source:
+            principals:
+              - "{{ .Values.commercialCallers.istio.trustDomain }}/ns/{{ .Values.tokenIssuerCaller.namespace }}/sa/{{ .Values.tokenIssuerCaller.serviceAccountName }}"
+      to:
+        - operation:
+            methods: ["GET"]
+            paths:
+              - "/api/v1/internal/realms/*"
+    {{- end }}
 ---
 # RP-4 is Billing's alone (LLD §5.4.1): Billing learns of a reversal only
 # from its own B-O8 call, so a revert any other caller started would leave
@@ -140,4 +162,32 @@ spec:
             methods: ["POST"]
             paths:
               - "*/revert-conversion"
+{{- if .Values.tokenIssuerCaller.enabled }}
+---
+# The issuer sends iam-system, so wherever it runs (including a namespace the
+# ALLOW policy admits on every path) refuse it everything but RP-19. The two
+# `to` entries are OR'ed: another path, or another method, is denied.
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: {{ include "iam-realm-provisioner.fullname" . }}-token-issuer-rp19-only
+  labels:
+    {{- include "iam-realm-provisioner.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "iam-realm-provisioner.selectorLabels" . | nindent 6 }}
+  action: DENY
+  rules:
+    - from:
+        - source:
+            principals:
+              - "{{ .Values.commercialCallers.istio.trustDomain }}/ns/{{ .Values.tokenIssuerCaller.namespace }}/sa/{{ .Values.tokenIssuerCaller.serviceAccountName }}"
+      to:
+        - operation:
+            notPaths:
+              - "/api/v1/internal/realms/*"
+        - operation:
+            notMethods: ["GET"]
+{{- end }}
 {{- end }}

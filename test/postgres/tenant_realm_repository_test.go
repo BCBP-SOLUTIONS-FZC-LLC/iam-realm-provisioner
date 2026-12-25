@@ -43,6 +43,13 @@ func newDedicated(tenantID uuid.UUID, realmName, shard string) *domain.TenantRea
 	}
 }
 
+func assertTenantRealmNotFound(t *testing.T, err error) {
+	t.Helper()
+	var derr *domain.Error
+	require.ErrorAs(t, err, &derr)
+	assert.Equal(t, domain.ErrTenantRealmNotFound, derr.Code)
+}
+
 func TestTenantRealmRepository(t *testing.T) {
 	t.Parallel()
 	appPool, rawPool := setupTestDB(t)
@@ -277,6 +284,71 @@ func TestTenantRealmRepository(t *testing.T) {
 		assert.Equal(t, domain.RealmStatusDisabled, got.Status)
 		assert.Equal(t, int64(2), got.RecordVersion)
 		require.NotNil(t, got.DisabledAt)
+	})
+
+	t.Run("FindByDedicatedRealmName_CrossTenantOnSysPoolOnly", func(t *testing.T) {
+		t.Parallel()
+		tenantID := uuid.New()
+		name := "tenant-" + tenantID.String()[:8]
+		require.NoError(t, repo.Upsert(withTenant(ctx, tenantID), newDedicated(tenantID, name, "kc-shard-1")))
+
+		got, err := sysRepo.FindByDedicatedRealmName(ctx, name)
+		require.NoError(t, err)
+		assert.Equal(t, tenantID, got.TenantID)
+
+		// The app pool under another tenant's GUC must not see the row.
+		_, err = repo.FindByDedicatedRealmName(withTenant(ctx, uuid.New()), name)
+		assertTenantRealmNotFound(t, err)
+	})
+
+	t.Run("FindByDedicatedRealmName_SharedAndNotLiveNeverMatch", func(t *testing.T) {
+		t.Parallel()
+		shared := uuid.New()
+		require.NoError(t, repo.Upsert(withTenant(ctx, shared), newSharedTrial(shared)))
+		_, err := sysRepo.FindByDedicatedRealmName(ctx, "trial")
+		assertTenantRealmNotFound(t, err)
+
+		tenantID := uuid.New()
+		name := "tenant-" + tenantID.String()[:8]
+		row := newDedicated(tenantID, name, "kc-shard-1")
+		row.Status = domain.RealmStatusProvisioning
+		require.NoError(t, repo.Upsert(withTenant(ctx, tenantID), row))
+		_, err = sysRepo.FindByDedicatedRealmName(ctx, name)
+		assertTenantRealmNotFound(t, err)
+	})
+
+	t.Run("FindByDedicatedRealmName_StatusAndTombstone", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			status  domain.RealmStatus
+			deleted bool
+			found   bool
+		}{
+			{domain.RealmStatusDisabled, false, true},
+			{domain.RealmStatusSuspended, false, true},
+			{domain.RealmStatusExported, false, false},
+			{domain.RealmStatusDeleted, false, false},
+			{domain.RealmStatusActive, true, false},
+		}
+		for _, tc := range cases {
+			tenantID := uuid.New()
+			name := "tenant-" + tenantID.String()[:8]
+			row := newDedicated(tenantID, name, "kc-shard-1")
+			row.Status = tc.status
+			require.NoError(t, repo.Upsert(withTenant(ctx, tenantID), row))
+			if tc.deleted {
+				_, err := rawPool.Exec(ctx, `UPDATE tenant_realms SET deleted_at = now() WHERE tenant_id = $1`, tenantID)
+				require.NoError(t, err)
+			}
+
+			got, err := sysRepo.FindByDedicatedRealmName(ctx, name)
+			if tc.found {
+				require.NoError(t, err, "status %s", tc.status)
+				assert.Equal(t, tenantID, got.TenantID)
+				continue
+			}
+			assertTenantRealmNotFound(t, err)
+		}
 	})
 
 	t.Run("Update_StaleRecordVersionConflict", func(t *testing.T) {
@@ -591,6 +663,33 @@ func TestTenantRealmRepository(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, limited, 1)
 		assert.Equal(t, pastRetention1, limited[0].TenantID, "ORDER BY disabled_at ASC — the oldest suspension comes first")
+	})
+
+	// A tombstoned tenant frees its realm name; the lookup must answer the
+	// new owner, never the old one.
+	t.Run("FindByDedicatedRealmName_ReusedNameReturnsNewOwner", func(t *testing.T) {
+		t.Parallel()
+		oldTenant, newTenant := uuid.New(), uuid.New()
+		name := "tenant-" + oldTenant.String()[:8]
+		require.NoError(t, repo.Upsert(withTenant(ctx, oldTenant), newDedicated(oldTenant, name, "kc-shard-1")))
+		_, err := rawPool.Exec(ctx, `UPDATE tenant_realms SET deleted_at = now() WHERE tenant_id = $1`, oldTenant)
+		require.NoError(t, err)
+		require.NoError(t, repo.Upsert(withTenant(ctx, newTenant), newDedicated(newTenant, name, "kc-shard-1")))
+
+		got, err := sysRepo.FindByDedicatedRealmName(ctx, name)
+		require.NoError(t, err)
+		assert.Equal(t, newTenant, got.TenantID)
+	})
+
+	t.Run("FindByDedicatedRealmName_ConnectivityFailure_WrapsAsDatabaseUnavailable", func(t *testing.T) {
+		t.Parallel()
+		closingPool, err := pgcommon.NewPool(ctx, pgcommon.Config{DSN: connStringForApp(t, rawPool)})
+		require.NoError(t, err)
+		closingPool.Close()
+
+		_, err = pgadapter.NewTenantRealmRepository(closingPool).FindByDedicatedRealmName(ctx, "tenant-acme")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "database unavailable")
 	})
 
 	t.Run("CountsByShard_ConnectivityFailure_WrapsAsDatabaseUnavailable", func(t *testing.T) {

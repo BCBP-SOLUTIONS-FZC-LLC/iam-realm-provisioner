@@ -3,11 +3,13 @@ package http
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/core/domain"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/core/service"
 )
 
 func reactivatePath(id uuid.UUID) string {
@@ -183,6 +185,60 @@ func TestGetRealm_InvalidTenantID(t *testing.T) {
 	d := newServiceDeps()
 	rec := doRequest(d.engine(), http.MethodGet, "/api/v1/internal/tenants/not-a-uuid/realm", sysHeaders(), "")
 	assertStatusAndCode(t, rec, http.StatusBadRequest, "INVALID_REQUEST")
+}
+
+// ── RP-19: dedicated realm → tenant ──────────────────────────────────────
+
+// The issuer sends the all-zero x-tenant-id: the tenant is what it is asking.
+func issuerHeaders() map[string]string {
+	return withHeader(sysHeaders(), "x-tenant-id", uuid.Nil.String())
+}
+
+// tokenIssuerHeaders is the issuer once Org & Membership defines its principal.
+func tokenIssuerHeaders() map[string]string {
+	return withHeader(issuerHeaders(), "x-tenant-roles", "token-issuer-system")
+}
+
+func TestResolveRealmTenant_Happy(t *testing.T) {
+	d := newServiceDeps()
+	tenantID := uuid.New()
+	realm := dedicatedRealm(tenantID, "kc-shard-1")
+	d.putRealm(realm)
+
+	rec := doRequest(d.engine(), http.MethodGet, "/api/v1/internal/realms/"+realm.RealmName+"/tenant", issuerHeaders(), "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var body map[string]string
+	decodeInto(t, rec, &body)
+	if len(body) != 2 || body["tenant_id"] != tenantID.String() || body["realm"] != realm.RealmName {
+		t.Fatalf("unexpected body: %v", body)
+	}
+}
+
+func TestResolveRealmTenant_NotFound(t *testing.T) {
+	d := newServiceDeps()
+	for _, name := range []string{"tenant-unknown", "trial", "bad%00name", strings.Repeat("a", 256)} {
+		rec := doRequest(d.engine(), http.MethodGet, "/api/v1/internal/realms/"+name+"/tenant", issuerHeaders(), "")
+		assertStatusAndCode(t, rec, http.StatusNotFound, "TENANT_REALM_NOT_FOUND")
+	}
+}
+
+func TestResolveRealmTenant_TokenIssuerPrincipal(t *testing.T) {
+	d := newServiceDeps()
+	tenantID := uuid.New()
+	realm := dedicatedRealm(tenantID, "kc-shard-1")
+	d.putRealm(realm)
+	path := "/api/v1/internal/realms/" + realm.RealmName + "/tenant"
+
+	headers := withHeader(tokenIssuerHeaders(), "x-user-id", uuid.NewString())
+	rec := doRequest(d.engine(), http.MethodGet, path, headers, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = doRequest(d.engine(), http.MethodGet, path, withHeader(issuerHeaders(), "x-tenant-roles", "tenant_owner"), "")
+	assertStatusAndCode(t, rec, http.StatusForbidden, "INSUFFICIENT_ROLE")
 }
 
 // CD-20: dedicated tenant with active IdPs returns idp_count in the body.
@@ -644,4 +700,69 @@ func TestRevokeSessions_InvalidTenantIDInPath(t *testing.T) {
 	d := newServiceDeps()
 	rec := doRequest(d.engine(), http.MethodPost, "/api/v1/internal/tenants/not-a-uuid/users/"+uuid.New().String()+"/revoke-sessions", sysHeaders(), "")
 	assertStatusAndCode(t, rec, http.StatusBadRequest, "INVALID_REQUEST")
+}
+
+type failingRealmDirectory struct{ err error }
+
+func (f failingRealmDirectory) FindByDedicatedRealmName(context.Context, string) (*domain.TenantRealm, error) {
+	return nil, f.err
+}
+
+// An outage must be a 503: the issuer reads a 404 as "no such tenant".
+func TestResolveRealmTenant_DirectoryDownIs503(t *testing.T) {
+	d := newServiceDeps()
+	lifecycle := service.NewLifecycleService(d.realms, d.idempotency, d.keycloak, d.tx, "trial").
+		WithRealmDirectory(failingRealmDirectory{err: domain.NewError(domain.ErrDBUnavailable, "down")})
+	router := NewRouter(RouterConfig{GinConfig: testGinConfig, Handlers: NewInternalHandler(nil, lifecycle, nil, nil, nil)})
+
+	rec := doRequest(router.Handler(), http.MethodGet, "/api/v1/internal/realms/tenant-acme/tenant", issuerHeaders(), "")
+	assertStatusAndCode(t, rec, http.StatusServiceUnavailable, "DB_UNAVAILABLE")
+}
+
+func TestResolveRealmTenant_MissingIdentityHeadersRefused(t *testing.T) {
+	d := newServiceDeps()
+	realm := dedicatedRealm(uuid.New(), "kc-shard-1")
+	d.putRealm(realm)
+	path := "/api/v1/internal/realms/" + realm.RealmName + "/tenant"
+
+	for _, missing := range []string{"x-user-id", "x-tenant-id", "x-tenant-roles"} {
+		headers := issuerHeaders()
+		delete(headers, missing)
+		rec := doRequest(d.engine(), http.MethodGet, path, headers, "")
+		if rec.Code < http.StatusBadRequest || rec.Code >= http.StatusInternalServerError {
+			t.Errorf("without %s: expected a 4xx, got %d: %s", missing, rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), realm.TenantID.String()) {
+			t.Errorf("without %s: the tenant id leaked: %s", missing, rec.Body.String())
+		}
+	}
+}
+
+// The mesh admits the issuer to GET /api/v1/internal/realms/* by prefix, so
+// nothing under that prefix may reach another route.
+func TestRealmsPrefix_ReachesNothingButRP19(t *testing.T) {
+	d := newServiceDeps()
+	tenantID := uuid.New()
+	d.putRealm(dedicatedRealm(tenantID, "kc-shard-1"))
+	target := "tenants/" + tenantID.String() + "/realm"
+
+	for _, suffix := range []string{
+		"../" + target,
+		"%2e%2e/" + target,
+		"..%2F" + target,
+		"x/../../" + target,
+		"tenant-x",
+		"tenant-x/tenant/extra",
+	} {
+		rec := doRequest(d.engine(), http.MethodGet, "/api/v1/internal/realms/"+suffix, issuerHeaders(), "")
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s: expected 404, got %d: %s", suffix, rec.Code, rec.Body.String())
+		}
+	}
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+		rec := doRequest(d.engine(), method, "/api/v1/internal/realms/tenant-x/tenant", issuerHeaders(), "{}")
+		if rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
+			t.Errorf("%s: expected 404/405, got %d: %s", method, rec.Code, rec.Body.String())
+		}
+	}
 }

@@ -28,6 +28,7 @@ type Handlers interface {
 	DeleteUser(c *gin.Context)                // RP-15
 	RevokeSessions(c *gin.Context)            // RP-16
 	RefreshServiceAccountKeys(c *gin.Context) // RP-17
+	ResolveRealmTenant(c *gin.Context)        // RP-19
 }
 
 // StubHandlers implements Handlers with a uniform 501 not_implemented
@@ -91,5 +92,8 @@ func (s StubHandlers) RevokeSessions(c *gin.Context) { s.notImplemented(c) }
 
 // RefreshServiceAccountKeys responds 501 (RP-17 not wired to this handler set).
 func (s StubHandlers) RefreshServiceAccountKeys(c *gin.Context) { s.notImplemented(c) }
+
+// ResolveRealmTenant responds 501 (RP-19 not wired to this handler set).
+func (s StubHandlers) ResolveRealmTenant(c *gin.Context) { s.notImplemented(c) }
 
 var _ Handlers = StubHandlers{}

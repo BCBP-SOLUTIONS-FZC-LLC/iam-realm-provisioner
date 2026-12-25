@@ -46,6 +46,35 @@ func (h *InternalHandler) GetRealm(c *gin.Context) {
 	c.JSON(http.StatusOK, result)
 }
 
+// ── RP-19: dedicated realm name → tenant (read-only) ─────────────────────
+
+// ResolveRealmTenant handles RP-19 (GET /realms/:realm/tenant).
+//
+// @Summary      RP-19 — Resolve a dedicated realm to its tenant
+// @Description  Returns the tenant that owns the dedicated Keycloak realm, echoing the realm name asked for. Caller: the platform token issuer (ADR-0010), which learns only the realm from a paid tenant's token. It sends iam-system, or token-issuer-system once Org & Membership defines that principal; both are accepted. Not tenant-scoped: x-tenant-id is required but ignored (the issuer sends the all-zero UUID). The shared trial realm, an unknown name and a realm that is provisioning, exported or deleted are all 404. Read-only; no side effects.
+// @Tags         Lifecycle
+// @Produce      json
+// @Param        realm  path      string  true  "Dedicated realm name"
+// @Success      200 {object}  service.RealmTenantResult
+// @Failure      403 {object}  ProblemResponse  "INSUFFICIENT_ROLE (caller is neither iam-system nor token-issuer-system)"
+// @Failure      404 {object}  ProblemResponse  "TENANT_REALM_NOT_FOUND"
+// @Failure      503 {object}  ProblemResponse  "DB_UNAVAILABLE or REQUEST_TIMEOUT"
+// @Security     SystemRole
+// @Security     TenantID
+// @Router       /realms/{realm}/tenant [get]
+func (h *InternalHandler) ResolveRealmTenant(c *gin.Context) {
+	if h.Lifecycle == nil {
+		h.fallback.ResolveRealmTenant(c)
+		return
+	}
+	result, err := h.Lifecycle.ResolveRealmTenant(c.Request.Context(), c.Param("realm"))
+	if err != nil {
+		gincommon.AbortWithProblem(c, domainErrToProblem(err))
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
 // ── RP-10: reactivate ─────────────────────────────────────────────────────
 
 type reactivateRequest struct {

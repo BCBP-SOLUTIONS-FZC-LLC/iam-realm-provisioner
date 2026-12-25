@@ -18,7 +18,7 @@ serviceAccount:
 
 The SAME role is assumed by both the `cmd/server` Deployment (publishes to
 the `iam-tenant-events` SNS topic; consumes `membership-realm-q`/
-`tenant-realm-q`/`billing-realm-q`; writes realm exports to S3 on
+`tenant-realm-q`/`billing-realm-q`/`catalog-realm-q`; writes realm exports to S3 on
 offboarding) and all six `cmd/reconciler` CronJobs (§13.1 — one
 ServiceAccount, shared by every pod this chart creates).
 
@@ -31,8 +31,8 @@ ServiceAccount's projected JWT, not IRSA/STS). See `deploy/openbao/`.
 | Action | Purpose | LLD ref |
 |---|---|---|
 | `sns:Publish` | Outbox → SNS `iam-tenant-events` topic (this service's 9 published events) | §7.3 |
-| `sqs:ReceiveMessage` / `DeleteMessage` / `GetQueueAttributes` / `ChangeMessageVisibility` | Three inbound consumers on `membership-realm-q` / `tenant-realm-q` / `billing-realm-q` | §7.1 |
-| `sqs:GetQueueAttributes` / `ReceiveMessage` on the three DLQs | Ops visibility into DLQ depth (`deploy/monitoring/app-alerts.yml`'s `{membership,tenant,billing}-realm-q` DLQ alerts) — read-only for triage, not a consume-and-delete grant | §11.5 |
+| `sqs:ReceiveMessage` / `DeleteMessage` / `GetQueueAttributes` / `ChangeMessageVisibility` | Four inbound consumers on `membership-realm-q` / `tenant-realm-q` / `billing-realm-q` / `catalog-realm-q` | §7.1 |
+| `sqs:GetQueueAttributes` / `ReceiveMessage` on the four DLQs | Ops visibility into DLQ depth (`deploy/monitoring/app-alerts.yml`'s `{membership,tenant,billing,catalog}-realm-q` DLQ alerts) — read-only for triage, not a consume-and-delete grant | §11.5 |
 | `glue:GetSchemaByDefinition` (+ read-only siblings) | `GlueCodec` resolves each schema's version ID once at startup by definition (this build's embedded schema) — no periodic refresh | §13.4 |
 | `s3:PutObject` / `GetObject` / `ListBucket` on `REALM_EXPORT_BUCKET` | RP-C3's dedicated-realm export before offboarding delete (RP-INV-5, §8.9/§15.2) | §8.9 |
 | `kms:Encrypt` / `GenerateDataKey` on `REALM_EXPORT_KMS_KEY` (scoped to `kms:ViaService: s3.<region>.amazonaws.com`) | Server-side encryption of the realm export object, restricted to S3-driven SSE-KMS calls only | §15.2 |

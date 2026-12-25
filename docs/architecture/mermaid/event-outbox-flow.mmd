@@ -42,7 +42,7 @@ sequenceDiagram
     deactivate OMQ
     Note over OMQ: O&M settles tenants row · Audit · Notification · AuthZ cache invalidation
 
-    Note over SVC,OMQ: ── This service is ALSO a consumer — 3 inbound SQS queues, each its own -dlq (maxReceiveCount=5) ──
+    Note over SVC,OMQ: ── This service is ALSO a consumer — 4 inbound SQS queues (catalog-realm-q optional), each its own -dlq (maxReceiveCount=5) ──
 
     participant SNS_M as SNS iam.membership.events (O&M-produced)
     participant Q1 as membership-realm-q

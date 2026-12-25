@@ -94,6 +94,24 @@ spec:
           protocol: TCP
     {{- end }}
 
+    # Platform token issuer (tokenIssuerCaller) — its pods only. L4 only: the
+    # Istio policies limit it to RP-19.
+    {{- if .Values.tokenIssuerCaller.enabled }}
+    {{- if not .Values.tokenIssuerCaller.podSelector }}
+    {{- fail "tokenIssuerCaller.podSelector is required: an empty selector would admit every pod in the issuer's namespace." }}
+    {{- end }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.tokenIssuerCaller.namespace | quote }}
+          podSelector:
+            matchLabels:
+              {{- toYaml .Values.tokenIssuerCaller.podSelector | nindent 14 }}
+      ports:
+        - port: {{ .Values.service.port }}
+          protocol: TCP
+    {{- end }}
+
     {{- with .Values.networkPolicy.additionalIngressRules }}
     {{- toYaml . | nindent 4 }}
     {{- end }}

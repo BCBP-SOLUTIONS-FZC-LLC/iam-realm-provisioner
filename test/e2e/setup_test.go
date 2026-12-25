@@ -328,7 +328,7 @@ func runE2ESuite(m *testing.M) (int, error) {
 		WithIssuerBaseURL(kcBaseURL)
 	lifecycleSvc := service.NewLifecycleService(
 		tenantRealmRepo, idempotencyRepo, kcAdmin, txRunner, sharedRealm,
-	).WithLogger(noopLogger{})
+	).WithLogger(noopLogger{}).WithRealmDirectory(sysRealmRepo)
 	mfaSvc := service.NewMfaService(tenantRealmRepo, kcAdmin, fakeOrgMembership{}).WithLogger(noopLogger{})
 	idpSvc := service.NewIdpService(tenantRealmRepo, idpConfigRepo, idpValidationRepo, idempotencyRepo, newFakeOpenBao(), kcAdmin, txRunner, auditRepo).WithLogger(noopLogger{})
 	realmConfigSvc := service.NewRealmConfigService(tenantRealmRepo, reconRepo, kcAdmin).WithLogger(noopLogger{})

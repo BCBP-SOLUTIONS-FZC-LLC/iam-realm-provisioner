@@ -12,8 +12,9 @@
 # Creates:
 #   1 SNS topic    — iam-tenant-events (shared, two-producer topic; only
 #                    this service's side is provisioned here for local dev)
-#   3 inbound SQS  — membership-realm-q, tenant-realm-q, billing-realm-q
-#                    (+ DLQs, maxReceiveCount=5, §7.1)
+#   4 inbound SQS  — membership-realm-q, tenant-realm-q, billing-realm-q,
+#                    catalog-realm-q (+ DLQs, maxReceiveCount=5, §7.1)
+#   catalog topic  — iam-catalog-events -> catalog-realm-q (RoleCatalogChanged)
 #   SNS->SQS subs  — tenant-realm-q filtered to this service's own topic
 #                    (TrialStarted would normally arrive from O&M's
 #                    iam.tenant.events topic and membership-realm-q/
@@ -124,6 +125,12 @@ TENANT_TOPIC_ARN=$(aws sns create-topic --name iam-tenant-events --query TopicAr
 MEMBERSHIP_REALM_Q=$(create_queue_with_dlq membership-realm-q)
 TENANT_REALM_Q=$(create_queue_with_dlq tenant-realm-q)
 BILLING_REALM_Q=$(create_queue_with_dlq billing-realm-q)
+CATALOG_REALM_Q=$(create_queue_with_dlq catalog-realm-q)
+
+# Catalog owns this topic; created here so RoleCatalogChanged can be
+# hand-published locally (ADR-0009 Option C).
+CATALOG_TOPIC_ARN=$(aws sns create-topic --name iam-catalog-events --query TopicArn --output text)
+subscribe_queue "$CATALOG_TOPIC_ARN" "$CATALOG_REALM_Q" '{"EventType": ["RoleCatalogChanged"]}'
 
 subscribe_queue "$TENANT_TOPIC_ARN" "$TENANT_REALM_Q" '{"EventType": ["TrialStarted"]}'
 subscribe_queue "$TENANT_TOPIC_ARN" "$MEMBERSHIP_REALM_Q" '{"EventType": ["DepartmentMembershipGranted","DepartmentMembershipLevelChanged","TenantRoleGranted","TenantRoleRevoked"]}'

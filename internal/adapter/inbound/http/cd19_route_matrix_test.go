@@ -120,3 +120,36 @@ func concretePath(pattern string) string {
 	}
 	return strings.Join(parts, "/")
 }
+
+// TestRP19_TokenIssuer_RouteMatrix walks every /api/v1/internal route as
+// token-issuer-system: only RP-19 gets past the role gate.
+func TestRP19_TokenIssuer_RouteMatrix(t *testing.T) {
+	const rp19 = "GET /api/v1/internal/realms/:realm/tenant"
+	d := newServiceDeps()
+	router := NewRouter(RouterConfig{GinConfig: testGinConfig, Handlers: d.handler()})
+
+	reached := false
+	for _, rt := range router.engine.Routes() {
+		if !strings.HasPrefix(rt.Path, "/api/v1/internal/") {
+			continue
+		}
+		key := rt.Method + " " + rt.Path
+		headers := withHeader(tokenIssuerHeaders(), "Idempotency-Key", "rp19-matrix-"+uuid.NewString())
+		rec := doRequest(router.Handler(), rt.Method, concretePath(rt.Path), headers, "{}")
+
+		denied := rec.Code == http.StatusForbidden && decodeError(t, rec).ErrorCode == "INSUFFICIENT_ROLE"
+		if key == rp19 {
+			reached = true
+			if denied {
+				t.Errorf("%s: token-issuer-system must pass the role gate", key)
+			}
+			continue
+		}
+		if !denied {
+			t.Errorf("%s: token-issuer-system must get 403 INSUFFICIENT_ROLE, got %d: %s", key, rec.Code, rec.Body.String())
+		}
+	}
+	if !reached {
+		t.Errorf("%s: route is not registered", rp19)
+	}
+}

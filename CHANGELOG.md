@@ -6,6 +6,24 @@ This service has never been deployed to any environment — there is no released
 
 ## [Unreleased]
 
+### Dependencies
+- `github.com/jackc/pgx/v5` v5.14.0, indirect modules updated, `platform-schemagov` 0.5.0. Platform Go libraries were already on their latest tags.
+
+### Fixed
+- Catalog integration (ADR-0009): the IAM policy grants `catalog-realm-q` and its DLQ (new template variables `catalog_realm_queue_arn` / `catalog_realm_dlq_arn`), the DLQ depth alert covers it, Helm `CATALOG_TIMEOUT_MS` is a duration (`5s`), and local setup creates the queue.
+
+### Documentation
+- LLD rev 1.69: LLD, README, ARCHITECTURE (and diagrams) and `.claude/` brought back in line with the code — Catalog integration (ADR-0009), four consumers, versions, configuration, CI.
+
+### Developer tooling
+- `make docker-up-real` (compose profile `real`) starts the published Org & Membership, Catalog Admin, Token Service and Audit Log images.
+
+### Added (2026-12-25 — RP-19 realm lookup for the token issuer, LLD rev 1.68)
+
+- **`GET /api/v1/internal/realms/{realm}/tenant`** returns the tenant that owns a dedicated realm. The platform token issuer (`platform-token-issuer`, ADR-0010, still Proposed) needs it for paid users, whose tokens carry no trusted `tenant_id`. It admits `iam-system`, which the issuer sends today, and `token-issuer-system`, which gets `403` on every other route.
+- **Helm `tokenIssuerCaller`** (off by default; namespace, service account and pod label `platform-token-issuer`): NetworkPolicy ingress, an Istio ALLOW rule for RP-19 and a DENY policy for everything else. Requires `commercialCallers.istio.enabled`; `helm-check.sh` renders and asserts it.
+- **Outstanding:** the `platform_fx_support` operator role (ADR-0010 D-3), and the issuer's namespace (D-13).
+
 ### Fixed (2026-12-25 — issuer URL on realm events, LLD rev 1.67)
 
 - **`TenantRealmReady` and `TenantConverted` carry `issuer`.** AuthZ Enrichment matches tokens by their `iss` URL and could not do so from the bare realm name. New required setting `KEYCLOAK_PUBLIC_URL` (the public base URL, not the in-cluster `KEYCLOAK_BASE_URL`); it must equal what Keycloak puts in `iss`.
@@ -406,6 +424,9 @@ Billing's audit (`billing-handoff-to-realm-provisioner-compatibility.md`, at `fa
 ---
 
 ## [Unreleased]
+
+### Fixed
+- Catalog integration (ADR-0009): the IAM policy grants `catalog-realm-q` and its DLQ (new template variables `catalog_realm_queue_arn` / `catalog_realm_dlq_arn`), the DLQ depth alert covers it, Helm `CATALOG_TIMEOUT_MS` is a duration (`5s`), and local setup creates the queue.
 
 ### Fixed (2026-11-18 — `audittypecheck` checked nothing)
 

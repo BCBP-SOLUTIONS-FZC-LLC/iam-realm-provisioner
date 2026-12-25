@@ -61,6 +61,61 @@ const docTemplate = `{
                 }
             }
         },
+        "/realms/{realm}/tenant": {
+            "get": {
+                "security": [
+                    {
+                        "SystemRole": []
+                    },
+                    {
+                        "TenantID": []
+                    }
+                ],
+                "description": "Returns the tenant that owns the dedicated Keycloak realm, echoing the realm name asked for. Caller: the platform token issuer (ADR-0010), which learns only the realm from a paid tenant's token. It sends iam-system, or token-issuer-system once Org \u0026 Membership defines that principal; both are accepted. Not tenant-scoped: x-tenant-id is required but ignored (the issuer sends the all-zero UUID). The shared trial realm, an unknown name and a realm that is provisioning, exported or deleted are all 404. Read-only; no side effects.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Lifecycle"
+                ],
+                "summary": "RP-19 — Resolve a dedicated realm to its tenant",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Dedicated realm name",
+                        "name": "realm",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/service.RealmTenantResult"
+                        }
+                    },
+                    "403": {
+                        "description": "INSUFFICIENT_ROLE (caller is neither iam-system nor token-issuer-system)",
+                        "schema": {
+                            "$ref": "#/definitions/http.ProblemResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "TENANT_REALM_NOT_FOUND",
+                        "schema": {
+                            "$ref": "#/definitions/http.ProblemResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "DB_UNAVAILABLE or REQUEST_TIMEOUT",
+                        "schema": {
+                            "$ref": "#/definitions/http.ProblemResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/tenants/provision-direct": {
             "post": {
                 "security": [
@@ -1736,6 +1791,17 @@ const docTemplate = `{
                 }
             }
         },
+        "service.RealmTenantResult": {
+            "type": "object",
+            "properties": {
+                "realm": {
+                    "type": "string"
+                },
+                "tenant_id": {
+                    "type": "string"
+                }
+            }
+        },
         "service.RevertConversionResult": {
             "type": "object",
             "properties": {
@@ -1782,7 +1848,7 @@ const docTemplate = `{
             "in": "header"
         },
         "SystemRole": {
-            "description": "Must contain \"iam-system\" (RP-3 and RP-11 also accept \"commercial-system\", CD-19). Injected by the API gateway / mesh; never set by callers directly.",
+            "description": "Must contain \"iam-system\" (RP-3 and RP-11 also accept \"commercial-system\", CD-19; RP-19 also accepts \"token-issuer-system\"). Injected by the API gateway / mesh; never set by callers directly.",
             "type": "apiKey",
             "name": "x-tenant-roles",
             "in": "header"

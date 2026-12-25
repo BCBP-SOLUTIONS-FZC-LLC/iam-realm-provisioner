@@ -3,8 +3,8 @@
 The Realm Provisioner Service — the **single writer to the Keycloak Admin API** (RP-INV-1) and the system of record for tenant identity lifecycle in the IAM subsystem. It provisions and tears down Keycloak realms and users, migrates trial tenants into dedicated realms, configures per-tenant SAML/OIDC identity providers (secrets held only in OpenBao, never Postgres), and drives the tenant lifecycle state machine (trial → active → suspended → offboarded) via nine scheduled reconciler jobs (plus the on-demand `mfa-role-backfill`).
 
 **Repository:** `github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner`
-**Module:** Go 1.27.4 · private module · deployed as three binaries from one image (`cmd/server`, `cmd/reconciler`, `cmd/migrate`)
-**Design:** Refines the IAM HLD (`IAM HLD v1.42`, §5.2); LLD **v1.61 Approved** (`docs/lld/iam-lld-realm-provisioner-service.md`)
+**Module:** Go 1.27.5 · private module · deployed as three binaries from one image (`cmd/server`, `cmd/reconciler`, `cmd/migrate`)
+**Design:** Refines the IAM HLD (`IAM HLD v1.42`, §5.2); LLD **v1.69 Approved** (`docs/lld/iam-lld-realm-provisioner-service.md`)
 
 ---
 
@@ -42,13 +42,15 @@ This is enforced structurally, not just by convention: `internal/adapter/outboun
 
 ## API overview
 
-All 17 endpoints (RP-1..RP-17) live under one mesh-internal prefix, `/api/v1/internal/*` — this service has almost no public surface. `/healthz`/`/readyz` and the `/asyncapi`/`/asyncapi.yaml` docs surface sit outside that group, unauthenticated. `/metrics` is served on its **own** port (`METRICS_PORT=9090`), never on the main router. Source of truth: `internal/adapter/inbound/http/router.go`.
+All 18 endpoints (RP-1..RP-17, RP-19) live under one mesh-internal prefix, `/api/v1/internal/*` — this service has almost no public surface. `/healthz`/`/readyz` and the `/asyncapi`/`/asyncapi.yaml` docs surface sit outside that group, unauthenticated. `/metrics` is served on its **own** port (`METRICS_PORT=9090`), never on the main router. Source of truth: `internal/adapter/inbound/http/router.go`.
 
 **Middleware chain** (`registerInternalRoutes`): 1 MB body-size cap → `gincommon.ObservabilityMiddlewares` (with `TimeoutMiddleware(30s)` innermost, via `Config.RequestTimeout`) → `gincommon.ProtectedMiddlewares` (`RequireAuth` + `ContextMiddleware`) → `GUCBridgeMiddleware` (binds `app.tenant_id` transaction-locally, RLS-6) → `RequireJSONContentType` → `RequireSystemRole` (defense-in-depth — mesh mTLS + NetworkPolicy is primary) (RP-3/RP-11 group: `RequireSystemOrCommercial`; RP-4 group: `RequireCommercialSystem` — commercial-system only) → per-route `RequireIdempotencyKey` / `RequireOperatorRole`.
 
+Role gates per route group: `RequireSystemRole` by default, `RequireSystemOrCommercial` (RP-3/RP-11), `RequireCommercialSystem` (RP-4), `RequireSystemOrTokenIssuer` (RP-19); every `/tenants/:id` route also runs `RequireTenantMatch`.
+
 Every mutating endpoint below marked "required" enforces `RequireIdempotencyKey`: a missing header is `400 missing_idempotency_key`; a reused key against an in-flight operation is `409 operation_in_progress`; a reused key against a `failed` operation, or an `in_progress` one older than `IDEMPOTENCY_IN_PROGRESS_LEASE` (15m — its pod died), is reclaimed and re-executed (every step is a Keycloak-effect-first reconcile, so it converges); a reused key against a `succeeded` operation replays the stored JSON result rather than re-executing.
 
-### Internal routes (15 — system-authenticated; RP-3/RP-11 also admit `commercial-system`, RP-4 admits only `commercial-system`)
+### Internal routes (16: 15 system-authenticated — RP-3/RP-11 also admit `commercial-system`, RP-19 `token-issuer-system` — plus RP-4, `commercial-system` only)
 
 | # | Method & Path | Idempotency-Key | Purpose |
 |---|---|---|---|
@@ -67,6 +69,7 @@ Every mutating endpoint below marked "required" enforces `RequireIdempotencyKey`
 | RP-15 | `DELETE /tenants/:id/users/:keycloak_user_id` | — | Idempotent Keycloak user delete — deleting an absent user is a success. |
 | RP-16 | `POST /tenants/:id/users/:keycloak_user_id/revoke-sessions` | — | Idempotent, best-effort/fail-open session/token revocation. |
 | RP-17 | `POST /tenants/:id/service-account/keys/refresh` | — | Refresh Keycloak's cached JWKS keys for the tenant's realm (`ClearServiceAccountKeysCache`) — required after Token Service rotates (TS-1) or revokes (TS-2) a `platform-automation` credential, since Keycloak does not self-refresh a `jwks.url` client's keys (§2.5, EXT-6). Empty body; fail-closed on Keycloak-unreachable. `422 service_account_not_provisioned` if never minted. |
+| RP-19 | `GET /realms/:realm/tenant` | — | Read-only: the tenant that owns a dedicated realm (`{tenant_id, realm}`), for the platform token issuer (ADR-0010). Admits `iam-system` or `token-issuer-system`; the shared `trial` realm is `404` |
 
 ### Operator routes (2)
 
@@ -134,12 +137,12 @@ Validation-relevant fields are never logged with their raw values in error logs 
 
 ## Architecture
 
-Clean Architecture — dependencies point inward; outer layers never import inner layers: `domain` ← `port` ← `service` ← `adapter` ← `cmd`. Three composition roots ship from one Docker image: `cmd/server` (HTTP API + 3 SQS consumers + outbox runner), `cmd/reconciler` (CronJob dispatcher, `--job=<name>`), and `cmd/migrate` (Helm pre-install/pre-upgrade migrate Job). Full layer diagrams, package dependency graph, request/write/provisioning flow sequence diagrams, cache strategy, RLS/GUC flow, and the threat model are in **[ARCHITECTURE.md](ARCHITECTURE.md)**.
+Clean Architecture — dependencies point inward; outer layers never import inner layers: `domain` ← `port` ← `service` ← `adapter` ← `cmd`. Three composition roots ship from one Docker image: `cmd/server` (HTTP API + 4 SQS consumers + outbox runner), `cmd/reconciler` (CronJob dispatcher, `--job=<name>`), and `cmd/migrate` (Helm pre-install/pre-upgrade migrate Job). Full layer diagrams, package dependency graph, request/write/provisioning flow sequence diagrams, cache strategy, RLS/GUC flow, and the threat model are in **[ARCHITECTURE.md](ARCHITECTURE.md)**.
 
 ```
 iam-realm-provisioner/
 ├── cmd/
-│   ├── server/                        # HTTP composition root: pool+GUC wiring, migrations (unless RUN_MIGRATIONS=false), outbox runner, 3 SQS consumers, platform-audit outbox Runner (AL-5)
+│   ├── server/                        # HTTP composition root: pool+GUC wiring, migrations (unless RUN_MIGRATIONS=false), outbox runner, 4 SQS consumers, platform-audit outbox Runner (AL-5)
 │   ├── reconciler/                    # Single binary, --job=<name>; jobs/ holds the 9 scheduled CronJob entry points plus the on-demand mfa-role-backfill; metrics pushed to the Pushgateway
 │   └── migrate/                       # Helm pre-install/pre-upgrade migrate Job (postgres.MigrateSchema)
 ├── internal/
@@ -150,7 +153,7 @@ iam-realm-provisioner/
 │   ├── eventschema/                   # Embedded JSON Schema draft-07: 9 produced + 7 consumed (incl. role_catalog_changed.json), + asyncapi_drift_test.go (produced + consumed drift gates)
 │   └── adapter/
 │       ├── inbound/
-│       │   ├── http/                  # Gin handlers (RP-1..RP-17), DTOs, middleware, router.go, /asyncapi
+│       │   ├── http/                  # Gin handlers (RP-1..RP-17, RP-19), DTOs, middleware, router.go, /asyncapi
 │       │   ├── consumer/              # 4 SQS consumers: membership-realm-q, tenant-realm-q, billing-realm-q, catalog-realm-q (ADR-0009 Option C)
 │       │   └── sqspipeline/           # Builds the consumers from platform-events: per-queue config, DLQ forwarding, RequireDLQ, consumed-schema validation
 │       └── outbound/
@@ -166,10 +169,10 @@ iam-realm-provisioner/
 │           └── metrics/               # iam_realm_provisioner_* (Tier 3) + platform_* (Tier 1) Prometheus counters/histograms/gauges
 ├── pkg/requestctx/                    # Typed RequestContext{UserID, TenantID, Roles}
 ├── api/
-│   ├── asyncapi.yaml                  # AsyncAPI 3.0 — iam-tenant-events (9 published) + 3 inbound SQS channels + 3 downstream Commercial consumer queue references (CD-26)
+│   ├── asyncapi.yaml                  # AsyncAPI 3.0 — iam-tenant-events (9 published) + 4 inbound SQS channels + 3 downstream Commercial consumer queue references (CD-26)
 │   └── embed.go                       # //go:embed asyncapi.yaml — served from the compiled binary, no source tree in the image
 ├── deploy/                            # Helm chart, AWS IAM policy, OpenBao policy, Prometheus alerts, Keycloak realm template
-├── docs/lld/                          # LLD v1.61
+├── docs/lld/                          # LLD v1.69
 ├── docs/observability/                # Observability Standard implementation, generated metric registry, metric migration history, per-alert runbooks
 ├── docs/runbook.md                    # Operator procedures for the headline incident scenarios (§24)
 ├── docs/runbook-schema-registry.md    # Schema-governance operator runbook (shared iam-tenant-events registry)
@@ -187,9 +190,10 @@ iam-realm-provisioner/
 | `core/port` | `core/domain` only |
 | `core/service` | `core/domain`, `core/port`, `pkg/requestctx`, and `internal/adapter/outbound/metrics` (a documented cross-cutting observability leaf) |
 | `keycloak` (own component) | `core/domain`, `core/port`, `observability`, `httptransport` — no other `adapters_outbound` file may import it |
-| `adapters_outbound` (postgres/eventbus/openbao/orgmembership/s3) | `core/domain`, `core/port`, `core/service`, `eventschema`, `observability`, `httptransport` |
-| `adapters_inbound` (http/consumer) | `core/domain`, `core/port`, `core/service`, `requestctx`, `apispec`, `observability` |
-| `cmd` (server/reconciler) | Everything above |
+| `adapters_outbound` (eventbus/openbao/orgmembership/s3/tokenservice) | `core/domain`, `core/port`, `core/service`, `eventschema`, `observability`, `httptransport`, `postgres` |
+| `postgres`, `catalog` (own components) | see `.go-arch-lint.yml`; `catalog` may not depend on `postgres` |
+| `adapters_inbound` (http/consumer), `sqspipeline` | `core/domain`, `core/port`, `core/service`, `requestctx`, `apispec`, `observability` |
+| `cmd` (server/reconciler/migrate) | Everything above |
 
 Plus one extra CI-enforced invariant (`.github/scripts/arch-lint.sh`) beyond the layering check itself:
 - **RP-INV-1** — `grep -rl "Nerzal/gocloak" --include="*.go" .` outside `internal/adapter/outbound/keycloak/` must be empty.
@@ -228,7 +232,7 @@ This section is for platform service authors calling this service, or subscribin
 Every caller must:
 
 1. Run on the **internal service mesh** (mTLS + NetworkPolicy). There is no public route to `/api/v1/internal/*`.
-2. Forward `x-user-id`, `x-tenant-id`, and `x-tenant-roles` headers, gateway/mesh-injected after mTLS authentication — this service checks `rc.IsSystem()` (`iam-system` role) on every internal route except RP-3/RP-11 (`iam-system` or `commercial-system`) and RP-4 (`commercial-system` only — `iam-system` gets `403`), and `rc.IsOperator()` (`platform_operator` role) additionally on RP-13/RP-14.
+2. Forward `x-user-id`, `x-tenant-id`, and `x-tenant-roles` headers, gateway/mesh-injected after mTLS authentication — this service checks `rc.IsSystem()` (`iam-system` role) on every internal route except RP-3/RP-11 (`iam-system` or `commercial-system`) and RP-4 (`commercial-system` only — `iam-system` gets `403`), and `rc.IsOperator()` (`platform_operator` role) additionally on RP-13/RP-14. RP-19 also accepts `token-issuer-system` (the platform token issuer), which gets `403` everywhere else.
 3. Send an `Idempotency-Key` header (non-empty, ≤ 256 chars) on every route marked "required" in the API overview table above.
 
 ### 2. HTTP client setup
@@ -356,7 +360,7 @@ if resp.StatusCode >= 400 {
 | `SERVICE_ACCOUNT_NOT_PROVISIONED` | 422 | RP-17 called before the tenant's `platform-automation` principal was ever minted |
 | `KEYCLOAK_UNAVAILABLE` / `CONVERSION_FAILED` | 502 | Keycloak transport failure or partial-migration failure — retryable, no local commit |
 | `TENANT_MISMATCH` | 403 | The request's tenant (`/tenants/:id` or the provision body's `tenant_id`) does not match `x-tenant-id` — rejected before any Keycloak call |
-| `INSUFFICIENT_ROLE` | 403 | Caller lacks the required role (`iam-system`, `commercial-system`, or `platform_operator`) |
+| `INSUFFICIENT_ROLE` | 403 | Caller lacks the required role (`iam-system`, `commercial-system`, `token-issuer-system`, or `platform_operator`) |
 | `REQUEST_TIMEOUT` | 503 | Postgres statement or lock timeout — retry with the same `Idempotency-Key` |
 | `ORG_MEMBERSHIP_UNAVAILABLE` / `OBJECT_STORE_UNAVAILABLE` / `DB_UNAVAILABLE` / `TOKEN_SERVICE_UNAVAILABLE` | 503 | O&M I-8 check, S3 export, Postgres, or Token Service (§2.5) unreachable |
 
@@ -395,7 +399,7 @@ Every job is idempotent per tenant (safe to re-run) and batched (`RECONCILER_BAT
 
 ### Prerequisites
 
-- Go 1.27.4+
+- Go 1.27.5+
 - Docker (Postgres, Floci, Keycloak, OpenBao — `make docker-up`)
 - `GOPRIVATE=github.com/BCBP-SOLUTIONS-FZC-LLC/*` (`GONOSUMDB` too) and an SSH key registered with the BCBP org
 
@@ -420,7 +424,7 @@ make run         # start the server on :8080 (metrics on :9090)
 | `make trivy` | Build the image and Trivy-scan it like CI (CRITICAL/HIGH/UNKNOWN, fixed only); `GO_PRIVATE_TOKEN` or `gh auth token` supplies the build secret |
 | `make tidy` / `make fmt` / `make fmt-check` / `make vet` | Go basics; `fmt-check` mirrors CI, does not modify files |
 | `make lint` | `golangci-lint` via `go tool` — default build plus every test build tag |
-| `make arch-lint` | `go-arch-lint` dependency-rule enforcement + RP-INV-1/RLS-6 greps + observability/database/events architectural-invariant greps (gincommon/pgcommon/platform-events-only) |
+| `make arch-lint` | `go-arch-lint` dependency-rule enforcement + RP-INV-1 grep + observability/database/events architectural-invariant greps (gincommon/pgcommon/platform-events-only) |
 | `make metrics-registry-lint` | Enterprise Platform Observability Standard: no unratified `platform_*` metric sources a live alert/recording-rule/SLO |
 | `make metric-naming-lint` | Enterprise Platform Observability Standard: naming/suffix/label/registry-compliance rules against every registered metric |
 | `make metrics-lint` | platform-gincommon `metricslint`: a real `/metrics` scrape, metric references in alerts/dashboards/runbooks, and `docs/observability/metric-registry.md` drift |
@@ -446,12 +450,12 @@ make run         # start the server on :8080 (metrics on :9090)
 | `make docker-up` / `make docker-down` | Start/stop Postgres + Floci + Floci UI + Keycloak + OpenBao |
 | `make migrate-up` / `make migrate-down` / `make migrate-create NAME=<x>` | Domain-migration helpers against `MIGRATION_DATABASE_URL` (standalone `golang-migrate` CLI). They do not apply the outbox schema the domain migration depends on; for a fresh database run `go run ./cmd/migrate` (what the Helm hook Job runs), or let the server self-migrate at startup (`RUN_MIGRATIONS`, default true) |
 | `make clean` | Remove `bin/` and coverage artefacts |
-| `make schema-pull` | Pull the `platform-schemagov` Docker image (`0.4`) |
+| `make schema-pull` | Pull the `platform-schemagov` Docker image (`0.5`) |
 | `make extract-schemas` | Derive `internal/eventschema/*.json` from `api/asyncapi.yaml` |
 | `make schema-validate` | Validate AsyncAPI + this service's 9 event schemas — 8 passes, no AWS credentials needed |
 | `make schema-diff CURRENT=… PROPOSED=…` | Show compatibility diff between two schema files |
 | `make swag` | Generate Swagger docs into `docs/swagger/` from handler annotations — re-run and commit whenever they change |
-| `make swag-check` | Fails if regenerating Swagger docs from current handler annotations would change `docs/swagger/` (regenerate-and-diff, `.github/scripts/check-swagger-stale.sh`) — wired into `validate-quality.yml` |
+| `make swag-check` | Fails if regenerating Swagger docs from current handler annotations would change `docs/swagger/` (regenerate-and-diff, `.github/scripts/check-swagger-stale.sh`) — wired into `validate-test.yml` |
 | `make schema-register` | Register this service's 9 event schemas to the shared Glue registry (requires `GLUE_REGISTRY_TENANT_NAME`) |
 | `make schema-verify` | Pre-deploy check that each of this service's 9 schema definitions is registered and `AVAILABLE` — the same lookup the pod runs at startup |
 | `make schema-prune` | Dry-run: list orphaned Glue schemas (add `EXECUTE=true` to delete — see `docs/runbook-schema-registry.md` for the shared-registry caveat with `iam-org-membership`) |
@@ -497,15 +501,15 @@ curl -i -X POST http://localhost:8080/api/v1/internal/tenants/$TENANT_ID/suspend
 
 ### Developer tools
 
-Two documentation surfaces, both wired in `registerDocsRoutes` (`internal/adapter/inbound/http/router.go`): a **Swagger UI** for the mesh-internal REST contract (RP-1..RP-17), and the **AsyncAPI event-contract viewer** — an interactive dashboard (searchable, dark/light theme, deep-linkable schema fields) ported from `iam-org-membership`'s equivalent viewer.
+Two documentation surfaces, both wired in `registerDocsRoutes` (`internal/adapter/inbound/http/router.go`): a **Swagger UI** for the mesh-internal REST contract (RP-1..RP-17, RP-19), and the **AsyncAPI event-contract viewer** — an interactive dashboard (searchable, dark/light theme, deep-linkable schema fields) ported from `iam-org-membership`'s equivalent viewer.
 
 | Handler | Route | Gating | Purpose |
 |---|---|---|---|
-| `swaggerFiles`/`ginSwagger` | `GET /swagger/*any` | `DocsConfig.active()` | `swag`-generated OpenAPI 2.0 UI for all 17 RP-1..RP-17 handlers (custom-themed via `SwaggerThemeHandler`/`SwaggerInitializerHandler`) |
+| `swaggerFiles`/`ginSwagger` | `GET /swagger/*any` | `DocsConfig.active()` | `swag`-generated OpenAPI 2.0 UI for all 18 handlers (RP-1..RP-17, RP-19) (custom-themed via `SwaggerThemeHandler`/`SwaggerInitializerHandler`) |
 | `AsyncAPIHandler` | `GET /asyncapi` | `DocsConfig.active()` | Interactive server-side HTML dashboard for `api/asyncapi.yaml` |
 | `AsyncAPIYAMLHandler` | `GET /asyncapi.yaml` | `DocsConfig.active()` | Serves the raw embedded spec bytes |
 
-`DocsConfig.active()` is `Environment != "production" || Enabled` — always mounted outside production; in production it's opt-in via `DOCS_ENABLED` and, if `DOCS_AUTH_TOKEN` is set, additionally bearer-token-gated. All three routes always carry `X-Frame-Options: DENY` and `X-Content-Type-Options: nosniff`. The AsyncAPI spec is compiled into the binary via `//go:embed asyncapi.yaml` (`api/embed.go`), not read from disk — the distroless runtime image never copies the source tree in. The Swagger spec is generated from `@Summary`/`@Router` annotations on every handler by `make swag` (global API metadata in `cmd/server/swagger_info.go`) into `docs/swagger/{docs.go,swagger.json,swagger.yaml}`, which **are** checked in — re-run `make swag` and commit the diff whenever a handler's annotations change. `make swag-check` (`.github/scripts/check-swagger-stale.sh`, matching `iam-org-membership`'s identical script) runs `make swag` in place, then checks `git diff --quiet -- docs/swagger/` — any resulting change means a handler's annotations were edited without a regenerate-and-commit, and the script fails with the exact fix command. Mirrors `make schema-verify`'s spirit for the AsyncAPI side. Wired into `validate-quality.yml` as a "Swagger staleness check" step.
+`DocsConfig.active()` is `Environment != "prod" || Enabled` — always mounted outside production; in production it's opt-in via `DOCS_ENABLED` and, if `DOCS_AUTH_TOKEN` is set, additionally bearer-token-gated. All three routes always carry `X-Frame-Options: DENY` and `X-Content-Type-Options: nosniff`. The AsyncAPI spec is compiled into the binary via `//go:embed asyncapi.yaml` (`api/embed.go`), not read from disk — the distroless runtime image never copies the source tree in. The Swagger spec is generated from `@Summary`/`@Router` annotations on every handler by `make swag` (global API metadata in `cmd/server/swagger_info.go`) into `docs/swagger/{docs.go,swagger.json,swagger.yaml}`, which **are** checked in — re-run `make swag` and commit the diff whenever a handler's annotations change. `make swag-check` (`.github/scripts/check-swagger-stale.sh`, matching `iam-org-membership`'s identical script) runs `make swag` in place, then checks `git diff --quiet -- docs/swagger/` — any resulting change means a handler's annotations were edited without a regenerate-and-commit, and the script fails with the exact fix command. Mirrors `make schema-verify`'s spirit for the AsyncAPI side. Wired into `validate-quality.yml` as a "Swagger staleness check" step.
 
 ```bash
 open http://localhost:8080/swagger/index.html
@@ -544,6 +548,8 @@ An outbox insert is atomic with the business write — a `2xx` HTTP response gua
 make docker-up   # Postgres + Floci (4572) + Floci UI (4504) + Keycloak + OpenBao
 ```
 
+`make docker-up-real` also starts the peer services from their published images, on the ports `.env-example` names: Org & Membership (8082), Token Service (8083), Catalog Admin (8084, set `CATALOG_BASE_URL`) and Audit Log (8088, set `AUDIT_LOG_BASE_URL`). It needs `docker login ghcr.io` and the sibling repos checked out next to this one; override a taken port with `ORGM_PORT`, `TOKEN_SERVICE_PORT`, `CATALOG_PORT` or `AUDIT_LOG_PORT`. The peers use their own Postgres and Floci, so domain events do not flow between them and this service. Token Service logs in to OpenBao with Kubernetes auth only, so credential minting does not work against it here.
+
 `scripts/init-floci.sh` runs automatically and creates:
 
 | Resource | Type |
@@ -552,14 +558,18 @@ make docker-up   # Postgres + Floci (4572) + Floci UI (4504) + Keycloak + OpenBa
 | `membership-realm-q` (+ `-dlq`) | SQS queue, filtered `EventType IN [DepartmentMembershipGranted, DepartmentMembershipLevelChanged, TenantRoleGranted, TenantRoleRevoked]` |
 | `tenant-realm-q` (+ `-dlq`) | SQS queue, filtered `EventType IN [TrialStarted]` |
 | `billing-realm-q` (+ `-dlq`) | SQS queue, filtered `EventType IN [TenantReactivated]` |
+| `catalog-realm-q` (+ `-dlq`) | SQS queue on the `iam-catalog-events` topic, filtered `EventType IN [RoleCatalogChanged]` |
 | `tenant-orgm-q` (+ `-dlq`) | SQS queue, **unfiltered** — dev-only fan-out for O&M's LLD §7.4 subscription (all 9 produced events) |
 | `tenant-audit-q` (+ `-dlq`) | SQS queue, **unfiltered** — dev-only fan-out for Audit's LLD §7.4 subscription (all 9 produced events) |
 | `tenant-notification-q` (+ `-dlq`) | SQS queue, dev-only fan-out for Notification's LLD §7.4 subscription, filtered `EventType IN [TenantConverted, DirectPaidSignup, TrialExpired, TenantSuspended, TenantReactivated]` |
 | `tenant-authz-q` (+ `-dlq`) | SQS queue, dev-only fan-out for AuthZ Enrichment's LLD §7.4 subscription, filtered `EventType IN [TenantConverted]` |
+| `tenant-lifecycle-user-profile-q` (+ `-dlq`) | SQS queue, dev-only fan-out for User Profile, filtered `EventType IN [TenantOffboarded]` |
 | `iam-realm-exports` | S3 bucket (`REALM_EXPORT_BUCKET`, RP-EVT-4 offboarding target) |
 | `iam-tenant-events` | Glue registry, 9 schemas — one per produced event, real `GlueCodec` wire format locally (no `NoopCodec` fallback needed) |
 
-The four fan-out queues mirror LLD §7.4's "Outbound — `iam.tenant.events` via the outbox" consumer mapping exactly — in production each belongs to its real consumer (O&M, Audit, Notification, AuthZ Enrichment), which is why this service never owns one itself; provisioning them locally (the same approach `iam-org-membership`'s `init-floci.sh` takes for its own topics) lets a developer observe the full fan-out for any of this service's 9 produced events without standing up those services.
+The five fan-out queues mirror LLD §7.4's "Outbound — `iam.tenant.events` via the outbox" consumer mapping exactly — in production each belongs to its real consumer (O&M, Audit, Notification, AuthZ Enrichment), which is why this service never owns one itself; provisioning them locally (the same approach `iam-org-membership`'s `init-floci.sh` takes for its own topics) lets a developer observe the full fan-out for any of this service's 9 produced events without standing up those services.
+
+`init-floci.sh` also creates the optional `catalog-realm-q`, subscribed to a local `iam-catalog-events` topic.
 
 In production the inbound queues subscribe to their respective upstream topics (O&M's `iam.membership.events`, O&M's `iam.tenant.events`, Billing's `billing.events`, Catalog's `iam.catalog.events`); in local dev, without those services running, the script subscribes the first three to this service's own `iam-tenant-events` topic so a developer can hand-publish test events to any of them. Each SNS→SQS subscription sets `RawMessageDelivery=true`. The catalog-realm-q queue is optional in development — set `SQS_CATALOG_REALM_QUEUE_URL` and `CATALOG_BASE_URL` to enable the ADR-0009 Option C dynamic MFA rules.
 
@@ -574,7 +584,7 @@ docker compose exec floci aws --region ap-south-1 glue list-schemas --registry-i
 
 #### Step 2b — Verify event delivery in the browser (floci-ui)
 
-`make docker-up` also starts **floci-ui**, a web console for Floci, at **http://localhost:4504**. It's a faster way to confirm an event landed on the right queue than shelling into the CLI each time: sidebar → **Integration → SQS** shows all 7 queues `init-floci.sh` provisioned, each with a live **Messages** count. It does not (yet) show message bodies or SNS topics/subscriptions — see Step 5 and the troubleshooting table below for the CLI equivalents.
+`make docker-up` also starts **floci-ui**, a web console for Floci, at **http://localhost:4504**. It's a faster way to confirm an event landed on the right queue than shelling into the CLI each time: sidebar → **Integration → SQS** shows all 9 queues `init-floci.sh` provisioned, each with a live **Messages** count. It does not (yet) show message bodies or SNS topics/subscriptions — see Step 5 and the troubleshooting table below for the CLI equivalents.
 
 ### Step 3 — Point the server at the created resources
 
@@ -697,17 +707,19 @@ Coverage is measured over `./cmd/...`, `./internal/...`, `./pkg/...` (`COVER_PKG
 | `CONVERT_EMAIL_REALM_SWITCH_WAIT` | `5m` | — | How long RP-3/RP-4 welcome emails wait for O&M's PUB-1 to name the realm the users moved to before going anyway (RP-D27) |
 | `ORG_MEMBERSHIP_TIMEOUT_MS` | `5s` | `5s` | O&M HTTP client per-request timeout — Go `time.ParseDuration` string (e.g. `5s`, `30s`); a bare integer parses as an error and silently falls back to the default (`_MS` suffix in the name is legacy) |
 | `TOKEN_SERVICE_BASE_URL` | `http://localhost:8083` | — | **Required outside dev.** Token Service client — TS-1/TS-4 mint/rotate handshake (§2.5), required for every RP-1/RP-2/RP-3/RP-4 call and RP-17; no optional-degrade path (unlike `ORG_MEMBERSHIP_BASE_URL`'s reconciler-only usage) |
-| `REALM_EXPORT_BUCKET` / `REALM_EXPORT_KMS_KEY` | `iam-realm-exports` / — | `iam-realm-exports` / — | Offboarding export target |
+| `REALM_EXPORT_BUCKET` / `REALM_EXPORT_KMS_KEY` | `iam-realm-exports` / `alias/iam-realm-export` | `iam-realm-exports` / — | Offboarding export target |
 | `TRIAL_GRACE_DAYS` / `CANCELLED_GRACE_DAYS` / `RETENTION_DAYS` | `30` / `30` / `60` | same | Lifecycle timers — `RETENTION_DAYS` is the suspension-to-offboard window (billing-lapse only); suspend at `cancelled_at + 30 days`; offboard at `suspended_at + 60 days` (90 days total from `cancelled_at`) |
 | `RECONCILER_BATCH_LIMIT` / `RECONCILER_TIMEOUT` / `RECONCILER_MAX_ATTEMPTS` | `100` / `5m` / `20` | same | Reconciler-job tunables — `RECONCILER_MAX_ATTEMPTS` is RP-C4's poison-pill cap |
 | `MFA_BACKFILL_DRY_RUN` | unset (false) | chart: `"true"` on the `mfaRoleBackfill` CronJob | `mfa-role-backfill` only: `true` = log what would be assigned, write nothing. Must parse as a bool or that job aborts at startup; other jobs ignore it |
 | `ORPHAN_SIGNUP_AFTER` | `48h` | same | `orphaned-signup-reap`: age past which a signup that never received `TrialStarted` is reaped. Go duration, floor `1h`; an invalid value aborts that job (no silent fallback — the job is destructive) |
-| `DOCS_ENABLED` / `DOCS_AUTH_TOKEN` | `true` / — | `true` / — | AsyncAPI viewer gating — always mounted outside production; opt-in via `DOCS_ENABLED` in prod, optionally bearer-gated |
+| `DOCS_ENABLED` / `DOCS_AUTH_TOKEN` | `false` / — | `true` / — | AsyncAPI viewer gating — always mounted outside production; opt-in via `DOCS_ENABLED` in prod, optionally bearer-gated |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `none` | (unset → `localhost:4317`) | OTLP/gRPC collector for platform-gincommon's `InitTracingWithConfig`. The provider is always installed; **unset is not off** — it falls back to `localhost:4317` and logs failed exports, so local runs without a collector use `none` |
 | `OTEL_EXPORTER_OTLP_INSECURE` / `OTEL_TRACES_SAMPLER_RATIO` / `OTEL_PROPAGATOR_BAGGAGE` / `OTEL_TRACES_IGNORE_REMOTE_PARENT_SAMPLED` | `true` / `1.0` / `false` / `false` | dev: `true`, else `false` / `0.1` / `false` / `false` | Collector TLS, head sampling ratio, W3C baggage, re-sample a sampled remote parent. `OTEL_SERVICE_NAME` is not read (the service name is `APP_NAME`) |
-| `SQS_MAX_RECEIVE_COUNT` / `SQS_VISIBILITY_TIMEOUT` / `SQS_HANDLER_TIMEOUT` / `SQS_DRAIN_TIMEOUT` / `SQS_QUEUE_DEPTH_INTERVAL` | `4` / `30s` / `20s` / `15s` / `60s` | same | Shared tuning for the 3 consumers (platform-events `eventcfg.LoadSQS`); max-receive must stay below the queues' RedrivePolicy `maxReceiveCount=5` |
+| `SQS_MAX_RECEIVE_COUNT` / `SQS_VISIBILITY_TIMEOUT` / `SQS_HANDLER_TIMEOUT` / `SQS_DRAIN_TIMEOUT` / `SQS_QUEUE_DEPTH_INTERVAL` | `4` / `30s` / `20s` / `15s` / `60s` | same | Shared tuning for the 4 consumers (platform-events `eventcfg.LoadSQS`); max-receive must stay below the queues' RedrivePolicy `maxReceiveCount=5` |
+| `CATALOG_BASE_URL` | unset | — | Catalog CAT-I3 base URL for dynamic MFA rules (ADR-0009); unset = hardcoded role set |
+| `SQS_CATALOG_REALM_QUEUE_URL` | unset | — | Optional `catalog-realm-q`; unset disables the catalog consumer |
 
-**Fail-fast:** `cmd/server/main.go`'s `validateRequiredEnv` panics at startup, listing **every** missing/misconfigured required var at once, if `KEYCLOAK_BASE_URL`, `KEYCLOAK_ADMIN_CLIENT_SECRET`, `ORG_MEMBERSHIP_BASE_URL`, `TOKEN_SERVICE_BASE_URL`, `SNS_TOPIC_TENANT_ARN`, or `GLUE_REGISTRY_TENANT_NAME` is empty outside `APP_ENV ∈ {dev, development, local, test}` — plus a Postgres DSN check (`DATABASE_URL` or `PG_HOST`+`PG_USER`+`PG_PASSWORD`) and a `MIGRATION_DATABASE_URL` check when `PG_BOUNCER_MODE=true`.
+**Fail-fast:** `cmd/server/main.go`'s `validateRequiredEnv` panics at startup, listing **every** missing/misconfigured required var at once, if `KEYCLOAK_BASE_URL`, `KEYCLOAK_ADMIN_CLIENT_SECRET`, `ORG_MEMBERSHIP_BASE_URL`, `TOKEN_SERVICE_BASE_URL`, `SNS_TOPIC_TENANT_ARN`, `GLUE_REGISTRY_TENANT_NAME`, `KEYCLOAK_PUBLIC_URL`, `AUDIT_LOG_BASE_URL`, `BAO_ADDR`, `BAO_AUTH_ROLE`, `WEB_APP_BASE_URL` or `SYSTEM_DATABASE_URL` is empty outside `APP_ENV ∈ {dev, development, local, test}` — plus a Postgres DSN check (`DATABASE_URL` or `PG_HOST`+`PG_USER`+`PG_PASSWORD`) and a `MIGRATION_DATABASE_URL` check when `PG_BOUNCER_MODE=true`.
 
 ---
 
@@ -720,7 +732,7 @@ Coverage is measured over `./cmd/...`, `./internal/...`, `./pkg/...` (`COVER_PKG
 | **Per-tenant IdP secrets** | OpenBao KV v2 at `secret/data/iam/realm-provisioner/idp/<tenant_id>/<idp_alias>`, fully derivable from the `keycloak_idp_configs` row — no reference/pointer is ever stored in Postgres. RP-7 (remove IdP) deletes both the Keycloak IdP config and the OpenBao KV entry. |
 | **Network isolation** | Every route under `/api/v1/internal/*` except `/healthz`/`/readyz`/`/asyncapi`/`/asyncapi.yaml` is mesh-only mTLS. `RequireSystemRole` is defense-in-depth — NetworkPolicy + mesh mTLS is primary. `/metrics` on its own dedicated port, monitoring-namespace-only. |
 | **Input validation** | Fail-fast single-error (not collect-all); `strategy ∈ {shared, dedicated}`, `protocol ∈ {saml, oidc}`; `Idempotency-Key` non-empty ≤ 256 chars; IdP `config` validated by the §11.6 checklist **before** any Keycloak write; `setting_key` allow-listed. No secret material is ever accepted into or stored in Postgres. |
-| **Authorization matrix** | RP-1..RP-10/12/15/16/17: internal system principal only (mesh peer). RP-11: internal system principal, incl. O&M/operator tooling. RP-13/RP-14: `platform_operator` only. `pci_owner_reviewer` is a platform-realm role checked by Billing (B-O17), not by this service's own routes. RP makes no end-user authorization decision — that's AuthZ Enrichment's job. |
+| **Authorization matrix** | RP-1/2/5..10/12/15/16/17: `iam-system` only (mesh peer). RP-3, RP-11: `iam-system` or `commercial-system`. RP-4: `commercial-system` only. RP-19: `iam-system` or `token-issuer-system`. RP-13/RP-14: `platform_operator` only. `pci_owner_reviewer` is a platform-realm role checked by Billing (B-O17), not by this service's own routes. RP makes no end-user authorization decision — that's AuthZ Enrichment's job. |
 | **RLS** | `FORCE ROW LEVEL SECURITY` + `REVOKE ALL FROM PUBLIC` on the 6 tenant-scoped tables; only the `BYPASSRLS` role `realm_provisioner_migrator` can bypass, and the app role is actively stripped of `BYPASSRLS` if ever found set. |
 | **§11.6 IdP region-portability checklist** | CRITICAL checks block with `400`; WARN checks require a recorded acknowledgement (admin `user_id` + timestamp) or `422`. Exists specifically so a customer-supplied IdP configuration can never pin the platform to a region ahead of a future cross-region migration. |
 | **Cross-tenant admin access** | Requires `realm_provisioner_migrator` (`BYPASSRLS`), never the app role. A third role, `admin_readonly` (`NOLOGIN BYPASSRLS`), exists purely for compliance/support `SELECT`s and is never used by application code. |
@@ -785,15 +797,15 @@ Before the first production deploy, work through the one-time platform/ops steps
 
 | Binary | Path in image | Purpose |
 |---|---|---|
-| `iam-realm-provisioner-server` | `/iam-realm-provisioner-server` | HTTP server (`cmd/server`) — the image's `ENTRYPOINT`. Serves `/api/v1/internal/*`, runs the outbox runner + 3 SQS consumers. `iam-realm-provisioner-server audit-admin …` is the operator tool for parked/waiting audit entries (starts nothing else). |
-| `iam-realm-provisioner-reconciler` | `/iam-realm-provisioner-reconciler` | One-shot reconciler (`cmd/reconciler`), dispatched via `--job=<name>` by the 7 K8s CronJobs. |
+| `iam-realm-provisioner-server` | `/iam-realm-provisioner-server` | HTTP server (`cmd/server`) — the image's `ENTRYPOINT`. Serves `/api/v1/internal/*`, runs the outbox runner + 4 SQS consumers. `iam-realm-provisioner-server audit-admin …` is the operator tool for parked/waiting audit entries (starts nothing else). |
+| `iam-realm-provisioner-reconciler` | `/iam-realm-provisioner-reconciler` | One-shot reconciler (`cmd/reconciler`), dispatched via `--job=<name>` by the 9 scheduled K8s CronJobs (+ the on-demand `mfa-role-backfill`). |
 | `migrate` | `/migrate` | Schema migration (`cmd/migrate`) — run by the Helm pre-install/pre-upgrade hook Job before replicas roll, so they start with `RUN_MIGRATIONS=false`. |
 
-Two-stage `Dockerfile`: `golang:1.27.4-bookworm` builder, runtime is `gcr.io/distroless/static-debian12:nonroot` (no shell, non-root) — only the three compiled binaries and `deploy/keycloak/realm-template.json` are copied in, never the source tree (`api/asyncapi.yaml` is compiled in via `//go:embed`). `EXPOSE 8080 9090`.
+Two-stage `Dockerfile`: `golang:1.27.5-bookworm` builder, runtime is `gcr.io/distroless/static-debian12:nonroot` (no shell, non-root) — only the three compiled binaries and `deploy/keycloak/realm-template.json` are copied in, never the source tree (`api/asyncapi.yaml` is compiled in via `//go:embed`). `EXPOSE 8080 9090`.
 
 ### Helm chart
 
-`deploy/helm/` renders one `Deployment` (server), the migrate hook `Job` (preceded by a hook-scoped NetworkPolicy for DNS + Postgres egress; it runs as the namespace `default` ServiceAccount, since the chart's own does not exist yet on a first install) plus the 7 `CronJob`s above, all from the same image reference. HPA: `minReplicas: 2` / `maxReplicas: 4`, CPU 70% / memory 80%. PDB `minAvailable: 1`. Resources: CPU `250m`/`1`, Memory `256Mi`/`512Mi`. Pod AWS access (SNS/SQS/Glue/S3/KMS) is IRSA; secret access is OpenBao Kubernetes auth on the same ServiceAccount token.
+`deploy/helm/` renders one `Deployment` (server), the migrate hook `Job` (preceded by a hook-scoped NetworkPolicy for DNS + Postgres egress; it runs as the namespace `default` ServiceAccount, since the chart's own does not exist yet on a first install) plus the 9 scheduled `CronJob`s and the on-demand `mfa-role-backfill`, all from the same image reference. HPA: `minReplicas: 2` / `maxReplicas: 4`, CPU 70% / memory 80%. PDB `minAvailable: 1`. Resources: CPU `250m`/`1`, Memory `256Mi`/`512Mi`. Pod AWS access (SNS/SQS/Glue/S3/KMS) is IRSA; secret access is OpenBao Kubernetes auth on the same ServiceAccount token.
 
 ### Migration safety
 
@@ -803,9 +815,9 @@ Rolling deploy, 2 replicas. Since nothing was deployed before LLD sign-off, the 
 
 ## CI
 
-Nine workflow files, including a tag-triggered `release.yml` (`VERSIONING.md` § Maintainer release process) and a schema-freeze watchdog:
+Ten workflow files (including `validate-dependencies.yml`, OWASP Dependency-Check), among them a tag-triggered `release.yml` (`VERSIONING.md` § Maintainer release process) and a schema-freeze watchdog:
 
-- **`ci.yml`** — orchestrator, matching `iam-org-membership`'s job graph. `validate-test.yml`, `validate-quality.yml`, and `build-image` (Hadolint → `.dockerignore` check → Buildx build, cache-only — no local load, no push) all run in parallel with no dependency on each other. `build-image`'s cache then feeds two jobs that run in parallel with each other, gated on `[validate-test, build-image]`: `trivy` (loads the cached image, CVE scan CRITICAL/HIGH/UNKNOWN `ignore-unfixed`, SARIF upload to the Security tab, CycloneDX SBOM artifact) and `smoke` (loads the cached image, runs `smoke-tests.sh` twice — once per binary/entrypoint). On `push` to `main`/`master`, `push` (needs `[validate-test, trivy, smoke, validate-quality]`) builds+pushes a `linux/amd64` image to GHCR with provenance+SBOM, signs it with Cosign keyless (Sigstore OIDC), and self-verifies the signature — its own success is the gate, no separate `push-gate` job. `pr-summary` (needs all five) posts/updates one PR comment via `.github/scripts/pr-summary.js`.
+- **`ci.yml`** — orchestrator, matching `iam-org-membership`'s job graph. `validate-test.yml`, `validate-quality.yml`, and `build-image` (Hadolint → `.dockerignore` check → Buildx build, cache-only — no local load, no push) all run in parallel with no dependency on each other. `build-image`'s cache then feeds two jobs that run in parallel with each other, gated on `[validate-test, build-image]`: `trivy` (loads the cached image, CVE scan CRITICAL/HIGH/UNKNOWN `ignore-unfixed`, SARIF upload to the Security tab, CycloneDX SBOM artifact) and `smoke` (loads the cached image, runs `smoke-tests.sh` twice — once per binary/entrypoint). On `push` to `main`/`master`, `push` (needs `[validate-test, trivy, smoke, validate-quality]`) builds+pushes a `linux/amd64` image to GHCR with provenance+SBOM, signs it with Cosign keyless (Sigstore OIDC), and self-verifies the signature — its own success is the gate, no separate `push-gate` job. `pr-summary` (needs all six) posts/updates one PR comment via `.github/scripts/pr-summary.js`.
 - **`release.yml`** — tag-triggered (`vMAJOR.MINOR.PATCH[-pre]`) release pipeline, modeled on sibling `iam-authz-enrichment`'s release workflow: `validate-test`/`validate-quality` re-run at the tagged commit → `build` (verifies the tag matches HEAD and the CHANGELOG has an entry, cross-compiles **both** binaries for 5 platforms) → `docker` (build/push the semver-tagged image, Trivy CVE scan, CycloneDX SBOM, SLSA provenance, Cosign sign+verify, then smoke tests against **both** binaries via the same `smoke-tests.sh` `ci.yml` uses) → `deploy-gate` (skipped unless `vars.DEPLOY_GATE_ENABLED == 'true'` — live Helm deploy, digest verification, `platform_http_requests_total{status_class="5xx"}` health check, automatic rollback) → `publish` (GitHub Release with the CHANGELOG section as notes, binaries/checksums/SBOM/provenance attached).
 - **`validate-test.yml`** (reusable) — `make test-ci` (unit + postgres/RLS + integration, `-race`, merged coverage) → `coverage-gate.sh` (`COVERAGE_THRESHOLD: '95'` pinned in this workflow) → uploads `coverage.out` as an artifact → `arch-lint.sh` (layering + RP-INV-1; RLS-6 is inline in `validate-quality.yml` instead) → `metrics-registry-lint.sh` (Enterprise Platform Observability Standard — no removed metric name in rules/HPA/adapter; alerts on `proposed` metrics labelled `metric_status: proposed`). A separate `e2e` job in the same workflow runs `make test-e2e` in parallel with `test`, matching `iam-authz-enrichment`. It drives the production router over real HTTP against its own Postgres and Keycloak 26 testcontainers. `ci.yml` and `release.yml` gate on both jobs.
 - **`validate-quality.yml`** (reusable) — `go mod verify` → a grep rejecting HTML-escaped operators (`&gt;`/`&lt;`/`&amp;`) in workflow/script files → an inline RLS-6 gate (reject non-transaction-local `SET app.tenant_id`, matching the sibling IAM services' convention of inlining this check directly in the workflow rather than a standalone script) → `check-metric-naming.sh` (Enterprise Platform Observability Standard naming/suffix/label/registry-compliance rules, mirroring the sibling IAM services' identically-named step) → `gofmt` check → `go mod tidy` drift check → `go vet` → `golangci-lint` → `govulncheck` → a Dockerfile digest-pin check (rejects a floating `FROM` tag without `@sha256:...`). The AsyncAPI-vs-Glue drift gate (`platform-schemagov validate`) runs separately, in `schema-registry.yml`'s `pr-check` job (see below).
@@ -855,7 +867,7 @@ The `Dockerfile` requires the `go_private_token` build secret to fetch the four 
 | Endpoint | Returns | Checks |
 |---|---|---|
 | `GET /healthz` | `200 {"status":"ok"}` or `503 {"status":"unhealthy","audit_runner":"…"}` | Liveness — never inspects a dependency; fails only when the platform-audit Runner's heartbeat (`Runner.Alive()`) is stale or the Runner has stopped |
-| `GET /readyz` | `200 {"status":"ready","checks":{...}}` or `503 {"status":"not ready",...}` | Postgres, sys-Postgres, the outbox runner, and Keycloak's admin-token bootstrap (`Ready()`), each via its own `Health(ctx)` |
+| `GET /readyz` | `200 {"status":"ready","checks":{...}}` or `503 {"status":"not ready",...}` | Postgres, sys-Postgres, the outbox runner, OpenBao, and Keycloak's admin-token bootstrap (`Ready()`), each via its own `Health(ctx)` |
 
 ### Networking reference
 
@@ -932,6 +944,14 @@ KEYCLOAK_ADMIN_CLIENT_SECRET=<secret>
 # Org & Membership
 ORG_MEMBERSHIP_BASE_URL=http://localhost:8082
 
+# Token Service, Audit Log, OpenBao, browser-facing URLs (outside dev)
+TOKEN_SERVICE_BASE_URL=http://localhost:8083
+AUDIT_LOG_BASE_URL=http://localhost:8088
+BAO_ADDR=http://localhost:8210
+BAO_AUTH_ROLE=iam-realm-provisioner
+KEYCLOAK_PUBLIC_URL=http://localhost:8091
+WEB_APP_BASE_URL=https://app.example.com
+
 # Events (outside dev)
 SNS_TOPIC_TENANT_ARN=arn:aws:sns:ap-south-1:...:iam-tenant-events
 GLUE_REGISTRY_TENANT_NAME=iam-tenant-events
@@ -992,11 +1012,11 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, extending the serv
 | [`.claude/CLAUDE.md`](.claude/CLAUDE.md) | Top-level guidance for Claude Code working in this repo |
 | [`.claude/architecture.md`](.claude/architecture.md) | Clean Architecture directory tree, shared library integration, dep rules |
 | [`.claude/database-schema.md`](.claude/database-schema.md) | 10 tables (6 RLS-scoped + 3 exempt + 1 audit-only), enums, RLS invariants, triggers, migrations |
-| [`.claude/api-caching-events.md`](.claude/api-caching-events.md) | Full endpoint catalogue (RP-1..RP-17), error taxonomy, event catalogue, AsyncAPI/drift mechanics |
+| [`.claude/api-caching-events.md`](.claude/api-caching-events.md) | Full endpoint catalogue (RP-1..RP-17, RP-19), error taxonomy, event catalogue, AsyncAPI/drift mechanics |
 | [`.claude/request-flows.md`](.claude/request-flows.md) | Keycloak-effect-first discipline, compensating teardown, every RP-*/RP-C* flow, idempotency mechanics, GDPR/data-lifecycle |
 | [`.claude/operations.md`](.claude/operations.md) | Security, observability, configuration, CI/CD, testing, GDPR, integration points, open items |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Detailed architecture narrative with Mermaid diagrams — layer model, write flow, RLS/GUC flow, threat model |
-| [`docs/lld/iam-lld-realm-provisioner-service.md`](docs/lld/iam-lld-realm-provisioner-service.md) | Full LLD, v1.43 Approved — §15 GDPR scrub (four-table erasure via `NewGDPRScrubFn`), §17 error taxonomy (incl. `credential_replay_expired` TS-D22, `EMAIL_ALREADY_REGISTERED` wire code for email conflicts), §18.10 dependency table, §19 migration strategy, §25 frozen name inventory |
+| [`docs/lld/iam-lld-realm-provisioner-service.md`](docs/lld/iam-lld-realm-provisioner-service.md) | Full LLD, v1.69 Approved — §15 GDPR scrub (four-table erasure via `NewGDPRScrubFn`), §17 error taxonomy (incl. `credential_replay_expired` TS-D22, `EMAIL_ALREADY_REGISTERED` wire code for email conflicts), §18.10 dependency table, §19 migration strategy, §25 frozen name inventory |
 | [`docs/runbook.md`](docs/runbook.md) | Full operator procedures for the headline incident scenarios |
 | [`docs/observability/`](docs/observability/README.md) | Observability Standard implementation, generated metric inventory, metric migration history, per-alert runbooks |
 

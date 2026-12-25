@@ -47,7 +47,7 @@ services:
     # Glue Schema Registry ships in Floci's free tier, so this single
     # service now covers SNS + SQS + S3 + Glue with no Pro tier / auth
     # token needed — docker-compose.pro.yml (LocalStack Pro, Glue+KMS) is
-    # retired; scripts/init-floci.sh provisions the SNS topic, all 7 SQS
+    # retired; scripts/init-floci.sh provisions the SNS topic, all 9 SQS
     # queues, the S3 realm-export bucket, and the Glue registry + all 9
     # event schemas in one run. KMS is NOT emulated here (undocumented
     # whether Floci's free tier covers it, and nothing in this stack
@@ -173,6 +173,225 @@ services:
       timeout: 5s
       retries: 10
       start_period: 10s
+
+  # ── Peer services, real published images (profile "real") ─────────────
+  # `make docker-up-real`. The services this one calls, for `make run` on the
+  # host, on the ports .env-example names. Needs the sibling repos checked out
+  # next to this one (their init scripts are mounted) and `docker login
+  # ghcr.io`. They have their own Postgres and Floci, so domain events do NOT
+  # flow between them and this service's `floci` — HTTP calls only.
+
+  peer-postgres:
+    profiles: [real]
+    image: postgres:19-alpine
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_HOST_AUTH_METHOD: trust
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  peer-postgres-init:
+    profiles: [real]
+    image: postgres:19-alpine
+    restart: "no"
+    environment:
+      PGHOST: peer-postgres
+      PGUSER: postgres
+    entrypoint: ["sh", "/init-peers-db.sh"]
+    volumes:
+      - ./scripts/init-peers-db.sh:/init-peers-db.sh:ro
+      - ${ORGM_DIR:-../iam-org-membership}/scripts/init-db.sql:/peers/org_membership.sql:ro
+      - ${TOKEN_SERVICE_DIR:-../iam-token-service}/scripts/init-db.sql:/peers/serviceaccount.sql:ro
+    depends_on:
+      peer-postgres:
+        condition: service_healthy
+
+  peer-valkey:
+    profiles: [real]
+    image: valkey/valkey:9.2.1-alpine
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 3s
+      retries: 10
+
+  peer-floci:
+    profiles: [real]
+    image: floci/floci:2.6.0-compat
+    environment:
+      FLOCI_DEFAULT_REGION: ap-south-1
+      FLOCI_DEFAULT_ACCOUNT_ID: "000000000000"
+      FLOCI_HOSTNAME: peer-floci
+      FLOCI_INIT_HOOKS_TIMEOUT_SECONDS: "90"
+    volumes:
+      - ${ORGM_DIR:-../iam-org-membership}/scripts/init-floci.sh:/etc/floci/init/ready.d/init-floci.sh:ro
+      - ${ORGM_DIR:-../iam-org-membership}/internal/adapter/outbound/eventbus/schemas:/etc/floci/init/schemas:ro
+    healthcheck:
+      test: ["CMD", "aws", "--region", "ap-south-1", "glue", "get-schema",
+             "--schema-id", "RegistryName=iam-tenant-events,SchemaName=TrialStarted"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 10s
+
+  catalog-admin:
+    profiles: [real]
+    image: ghcr.io/bcbp-solutions-fzc-llc/iam-catalog-admin:${CATALOG_TAG:-main}
+    platform: linux/amd64 # published images are amd64-only
+    ports:
+      - "${CATALOG_PORT:-8084}:8081"
+    environment:
+      APP_ENV: dev
+      OBSERVABILITY_DOMAIN: iam
+      METRICS_PORT: "9090"
+      LOG_LEVEL: info
+      OTEL_EXPORTER_OTLP_ENDPOINT: none
+      OTEL_TRACES_EXPORTER: none
+      AWS_REGION: ap-south-1
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_ENDPOINT_URL: http://peer-floci:4566
+      APP_NAME: iam-catalog-admin
+      APP_PORT: "8081"
+      PG_HOST: peer-postgres
+      PG_PORT: "5432"
+      PG_USER: catalog_admin_app
+      PG_PASSWORD: changeme
+      PG_DBNAME: catalog_admin
+      PG_SSLMODE: disable
+      PG_BOUNCER_MODE: "false"
+      VALKEY_URL: peer-valkey:6379
+    depends_on:
+      peer-postgres-init:
+        condition: service_completed_successfully
+      peer-valkey:
+        condition: service_healthy
+
+  org-membership:
+    profiles: [real]
+    image: ghcr.io/bcbp-solutions-fzc-llc/iam-org-membership:${ORGM_TAG:-main}
+    platform: linux/amd64
+    ports:
+      - "${ORGM_PORT:-8082}:8080"
+    environment:
+      APP_ENV: dev
+      OBSERVABILITY_DOMAIN: iam
+      METRICS_PORT: "9090"
+      LOG_LEVEL: info
+      OTEL_EXPORTER_OTLP_ENDPOINT: none
+      OTEL_TRACES_EXPORTER: none
+      AWS_REGION: ap-south-1
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_ENDPOINT_URL: http://peer-floci:4566
+      APP_NAME: iam-org-membership
+      APP_PORT: "8080"
+      PG_HOST: peer-postgres
+      PG_PORT: "5432"
+      PG_USER: org_membership_app
+      PG_PASSWORD: devpassword
+      PG_DBNAME: org_membership
+      PG_SSLMODE: disable
+      PG_MIN_CONNS: "0"
+      PG_BOUNCER_MODE: "false"
+      MIGRATION_DATABASE_URL: postgres://org_membership_migrator:devpassword@peer-postgres:5432/org_membership?sslmode=disable
+      SYSTEM_DATABASE_URL: postgres://org_membership_migrator:devpassword@peer-postgres:5432/org_membership?sslmode=disable
+      RUN_MIGRATIONS: "true"
+      VALKEY_URL: peer-valkey:6379
+      CATALOG_ADMIN_BASE_URL: http://catalog-admin:8081
+      REALM_PROVISIONER_BASE_URL: ${REALM_PROVISIONER_URL:-http://host.docker.internal:8080}
+      TOKEN_SERVICE_BASE_URL: http://token-service:8080
+      AUDIT_LOG_BASE_URL: http://audit-log:8088
+      SNS_TOPIC_MEMBERSHIP_ARN: arn:aws:sns:ap-south-1:000000000000:iam-membership-events
+      SNS_TOPIC_TENANT_ARN: arn:aws:sns:ap-south-1:000000000000:iam-tenant-events
+      SQS_TENANT_ORGM_QUEUE_URL: http://peer-floci:4566/000000000000/tenant-orgm-q
+      SQS_BILLING_ORGM_QUEUE_URL: http://peer-floci:4566/000000000000/billing-orgm-q
+      SQS_CATALOG_ORGM_QUEUE_URL: http://peer-floci:4566/000000000000/catalog-orgm-q
+      # No GLUE_REGISTRY_*: the published image's schemas need not match the
+      # sibling checkout's, and a mismatch fails startup.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      peer-postgres-init:
+        condition: service_completed_successfully
+      peer-valkey:
+        condition: service_healthy
+      peer-floci:
+        condition: service_healthy
+      catalog-admin:
+        condition: service_started
+
+  token-service:
+    # Logs in to OpenBao with Kubernetes auth only; there is no cluster here,
+    # so calls that read or write credential secrets are expected to fail.
+    profiles: [real]
+    image: ghcr.io/bcbp-solutions-fzc-llc/iam-token-service:${TOKEN_SERVICE_TAG:-main}
+    platform: linux/amd64
+    ports:
+      - "${TOKEN_SERVICE_PORT:-8083}:8080"
+    environment:
+      APP_ENV: dev
+      OBSERVABILITY_DOMAIN: iam
+      METRICS_PORT: "9090"
+      LOG_LEVEL: info
+      OTEL_EXPORTER_OTLP_ENDPOINT: none
+      OTEL_TRACES_EXPORTER: none
+      AWS_REGION: ap-south-1
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_ENDPOINT_URL: http://peer-floci:4566
+      APP_NAME: iam-token-service
+      APP_PORT: "8080"
+      PG_HOST: peer-postgres
+      PG_PORT: "5432"
+      PG_USER: serviceaccount_app
+      PG_PASSWORD: devpassword
+      PG_DBNAME: serviceaccount
+      PG_SSLMODE: disable
+      PG_BOUNCER_MODE: "false"
+      MIGRATION_DATABASE_URL: postgres://serviceaccount_migrator:devpassword@peer-postgres:5432/serviceaccount?sslmode=disable
+      RECONCILER_DATABASE_URL: postgres://serviceaccount_reconciler:devpassword@peer-postgres:5432/serviceaccount?sslmode=disable
+      OPENBAO_ADDR: http://openbao:8200
+      OPENBAO_ROLE: iam-token-service
+      OPENBAO_KV_MOUNT: iam
+      SNS_TOPIC_ARN: arn:aws:sns:ap-south-1:000000000000:iam-serviceaccount-events
+    depends_on:
+      peer-postgres-init:
+        condition: service_completed_successfully
+      peer-floci:
+        condition: service_healthy
+      openbao:
+        condition: service_healthy
+
+  audit-log:
+    profiles: [real]
+    image: ghcr.io/bcbp-solutions-fzc-llc/iam-audit-log:${AUDIT_LOG_TAG:-main}
+    platform: linux/amd64
+    ports:
+      - "${AUDIT_LOG_PORT:-8088}:8088"
+    environment:
+      APP_ENV: dev
+      OBSERVABILITY_DOMAIN: iam
+      METRICS_PORT: "9090"
+      LOG_LEVEL: info
+      OTEL_EXPORTER_OTLP_ENDPOINT: none
+      OTEL_TRACES_EXPORTER: none
+      AWS_REGION: ap-south-1
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_ENDPOINT_URL: http://peer-floci:4566
+      SERVICE_NAME: iam-audit-log
+      APP_PORT: "8088"
+      DATABASE_URL: postgres://postgres:postgres@peer-postgres:5432/audit?sslmode=disable
+      MIGRATION_DATABASE_URL: postgres://postgres:postgres@peer-postgres:5432/audit?sslmode=disable
+      RUN_MIGRATIONS: "true"
+    depends_on:
+      peer-postgres-init:
+        condition: service_completed_successfully
+      peer-floci:
+        condition: service_healthy
 
 volumes:
   pgdata:
