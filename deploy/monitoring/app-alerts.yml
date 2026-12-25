@@ -66,7 +66,7 @@ groups:
             No iam-realm-provisioner pods have been scraped as healthy for 2
             minutes. Check pod readiness:
             kubectl get pods -l app.kubernetes.io/name=iam-realm-provisioner
-            — this blocks all RP-1..RP-16 endpoints and the three SQS
+            — this blocks all RP-1..RP-17 and RP-19 endpoints and the four SQS
             consumers; the reconciler CronJobs (RP-C1..RP-C4) run as
             separate pods and are not covered by this alert.
 
@@ -379,7 +379,7 @@ groups:
       #    report the count) — this alert is written against the platform's
       #    CloudWatch exporter (yet-another-cloudwatch-exporter's default
       #    `aws_sqs_approximate_number_of_messages_visible_average` series),
-      #    which must be scraping the three *-dlq queues for this to fire.
+      #    which must be scraping the four *-dlq queues for this to fire.
       #    This metric name/label shape is an ASSUMPTION about the shared
       #    CloudWatch-exporter deployment, not something pinned in this
       #    service's own code or LLD — confirm against the actual exporter
@@ -387,7 +387,7 @@ groups:
       #    if the deployed exporter differs.
       - alert: IAMRealmProvisionerInboundDLQDepth
         expr: |
-          aws_sqs_approximate_number_of_messages_visible_average{queue_name=~"(membership|tenant|billing)-realm-q-dlq"} > 0
+          aws_sqs_approximate_number_of_messages_visible_average{queue_name=~"(membership|tenant|billing|catalog)-realm-q-dlq"} > 0
         for: 5m
         labels:
           severity: warning

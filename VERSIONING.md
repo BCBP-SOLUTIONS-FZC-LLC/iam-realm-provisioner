@@ -20,7 +20,7 @@ This service has no Go package for another service to import — its "public API
 
 | In scope (SemVer applies) | Out of scope (may change without MAJOR) |
 |---------------------------|------------------------------------------|
-| The 17 mesh-only paths under `/api/v1/internal` (RP-1..RP-17) — method, path, and frozen request/response field names (LLD §5, §25) | `internal/*` package structure, exported Go identifiers, file layout — nothing here is imported by another module. Gin's internal capture name (`:keycloak_user_id` vs the LLD's `:uid` on RP-9) is not part of the wire contract |
+| The 17 mesh-only paths under `/api/v1/internal` (RP-1..RP-17; RP-19 is not frozen while ADR-0010 is Proposed) — method, path, and frozen request/response field names (LLD §5, §25) | `internal/*` package structure, exported Go identifiers, file layout — nothing here is imported by another module. Gin's internal capture name (`:keycloak_user_id` vs the LLD's `:uid` on RP-9) is not part of the wire contract |
 | The 9 produced event `type` names and frozen payload fields on `iam.tenant.events`; the three inbound queue names and their `EventType` filters (LLD §7, §25) | Envelope field order / JSON key sort; Glue wire-format header internals |
 | `processed_events.consumer` ∈ `{membership, tenant, billing}` and `TenantSuspended.source` / `TenantReactivated.source` enums | Additive `provisioning_operations.operation` discriminator values (new endpoint names) |
 | Domain error **codes** in LLD §17 (`keycloak_unavailable`, `operation_in_progress`, `idp_region_portability_failed`, …) and their HTTP statuses | Exact `ErrorResponse.message` wording |

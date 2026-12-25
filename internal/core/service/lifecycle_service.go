@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"errors"
+	"regexp"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,6 +18,7 @@ import (
 type LifecycleService struct {
 	realms      port.TenantRealmRepository
 	idpCfg      port.IdpConfigRepository
+	directory   port.DedicatedRealmDirectory
 	idempotency port.IdempotencyStore
 	keycloak    port.KeycloakAdmin
 	tx          port.TxRunner
@@ -45,6 +48,13 @@ func (s *LifecycleService) WithIdpConfigs(idpCfg port.IdpConfigRepository) *Life
 	return s
 }
 
+// WithRealmDirectory attaches the cross-tenant realm-name lookup RP-19 uses.
+// It must be backed by the BYPASSRLS pool.
+func (s *LifecycleService) WithRealmDirectory(d port.DedicatedRealmDirectory) *LifecycleService {
+	s.directory = d
+	return s
+}
+
 // WithLogger attaches a logger and returns s for chaining.
 func (s *LifecycleService) WithLogger(log port.Logger) *LifecycleService {
 	s.log = port.NewSlogStyleLogger(log)
@@ -69,6 +79,36 @@ func (s *LifecycleService) completeIdempotency(ctx context.Context, idempotencyK
 	if err := s.idempotency.Complete(ctx, idempotencyKey, body); err != nil {
 		s.log.WarnContext(ctx, op+": idempotency complete failed", "idempotency_key", idempotencyKey, "error", err.Error())
 	}
+}
+
+// ── RP-19: dedicated realm name → tenant (read-only) ─────────────────────
+
+// RealmTenantResult is the RP-19 response body. Realm echoes the name asked
+// for, which the token issuer checks before trusting TenantID.
+type RealmTenantResult struct {
+	TenantID uuid.UUID `json:"tenant_id"`
+	Realm    string    `json:"realm"`
+}
+
+// realmNamePattern bounds what reaches the database; anything else cannot
+// name a realm this service created.
+var realmNamePattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,255}$`)
+
+// ResolveRealmTenant implements RP-19: the tenant that owns the dedicated
+// realm realmName. The shared trial realm, an unknown name and a realm that
+// is provisioning, exported or deleted are all ErrTenantRealmNotFound.
+func (s *LifecycleService) ResolveRealmTenant(ctx context.Context, realmName string) (*RealmTenantResult, error) {
+	if s.directory == nil {
+		return nil, errors.New("RP-19: realm directory not configured")
+	}
+	if !realmNamePattern.MatchString(realmName) {
+		return nil, domain.NewError(domain.ErrTenantRealmNotFound, "no dedicated realm with this name")
+	}
+	realm, err := s.directory.FindByDedicatedRealmName(ctx, realmName)
+	if err != nil {
+		return nil, err
+	}
+	return &RealmTenantResult{TenantID: realm.TenantID, Realm: realm.RealmName}, nil
 }
 
 // ── RP-11: GET realm (read-only) ─────────────────────────────────────────

@@ -1,0 +1,4 @@
+# helm-check.sh only: turns the token issuer caller on so its mesh rules are
+# rendered and asserted. Everything else comes from the chart's defaults.
+tokenIssuerCaller:
+  enabled: true

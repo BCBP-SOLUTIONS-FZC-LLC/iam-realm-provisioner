@@ -258,7 +258,7 @@ env:
   # to the hardcoded O&M HasResidualMFARequirement path. Must be paired with
   # SQS_CATALOG_REALM_QUEUE_URL (envFromSecretOptional) for full Option C.
   CATALOG_BASE_URL: "http://iam-catalog-admin.iam.svc.cluster.local"
-  CATALOG_TIMEOUT_MS: "5000"
+  CATALOG_TIMEOUT_MS: "5s"
 
   # Token Service — TS-1/TS-4 mint/rotate handshake (§2.5, RP-17). REQUIRED:
   # validateRequiredEnv panics at startup outside dev when it is empty.
@@ -537,6 +537,23 @@ signupBffCaller:
     kubernetes.io/metadata.name: bff
   podSelector:
     app.kubernetes.io/name: bff-signup
+
+# Platform token issuer (ADR-0010, its own repository platform-token-issuer) —
+# calls RP-19 (GET /api/v1/internal/realms/{realm}/tenant) and nothing else.
+# It sends iam-system until Org & Membership defines token-issuer-system (which
+# the app admits on RP-19 only), and iam-system is accepted on nearly every
+# internal route, so the mesh is what limits it: an ALLOW rule for RP-19 plus a DENY policy on every other
+# method and path (which also applies if the issuer runs in an
+# existingCallerNamespaces namespace). Enabling it therefore requires
+# commercialCallers.istio.enabled. Off until the issuer is deployed. The
+# namespace is the one its own install guide uses; the decision is still open
+# (ADR-0010 D-13). serviceAccountName and podSelector are the issuer chart's.
+tokenIssuerCaller:
+  enabled: false
+  namespace: platform-token-issuer
+  serviceAccountName: platform-token-issuer
+  podSelector:
+    app.kubernetes.io/name: platform-token-issuer
 
 # NetworkPolicy — enabled by default (§13). Every API route (RP-1..RP-17) is
 # /api/v1/internal/*, reached only over the mesh by named callers (same

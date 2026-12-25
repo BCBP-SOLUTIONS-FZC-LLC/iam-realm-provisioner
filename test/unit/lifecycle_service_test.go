@@ -3,6 +3,7 @@ package unit_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -952,4 +953,65 @@ func TestSuspend_IdempotencyCompleteFailure_LoggedNotPropagated(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotNil(t, result)
 	assert.GreaterOrEqual(t, logger.warnCalls, 1)
+}
+
+// ── RP-19: dedicated realm → tenant ──────────────────────────────────────
+
+type stubRealmDirectory struct {
+	row   *domain.TenantRealm
+	err   error
+	asked []string
+}
+
+func (d *stubRealmDirectory) FindByDedicatedRealmName(_ context.Context, name string) (*domain.TenantRealm, error) {
+	d.asked = append(d.asked, name)
+	return d.row, d.err
+}
+
+func TestResolveRealmTenant_ReturnsTenantAndStoredName(t *testing.T) {
+	svc, _, _, _ := newLifecycleTestService()
+	tenantID := uuid.New()
+	dir := &stubRealmDirectory{row: &domain.TenantRealm{TenantID: tenantID, RealmName: "tenant-acme"}}
+
+	got, err := svc.WithRealmDirectory(dir).ResolveRealmTenant(context.Background(), "tenant-acme")
+
+	require.NoError(t, err)
+	assert.Equal(t, tenantID, got.TenantID)
+	assert.Equal(t, "tenant-acme", got.Realm)
+}
+
+func TestResolveRealmTenant_BadNameNeverReachesTheDirectory(t *testing.T) {
+	svc, _, _, _ := newLifecycleTestService()
+	dir := &stubRealmDirectory{}
+	svc.WithRealmDirectory(dir)
+
+	for _, name := range []string{"", "a b", "a/b", "nul\x00", strings.Repeat("a", 256)} {
+		_, err := svc.ResolveRealmTenant(context.Background(), name)
+		var derr *domain.Error
+		require.ErrorAs(t, err, &derr, "name %q", name)
+		assert.Equal(t, domain.ErrTenantRealmNotFound, derr.Code)
+	}
+	assert.Empty(t, dir.asked)
+}
+
+func TestResolveRealmTenant_PropagatesDirectoryError(t *testing.T) {
+	svc, _, _, _ := newLifecycleTestService()
+	want := domain.NewError(domain.ErrDBUnavailable, "down")
+
+	got, err := svc.WithRealmDirectory(&stubRealmDirectory{err: want}).ResolveRealmTenant(context.Background(), "tenant-acme")
+
+	require.ErrorIs(t, err, want)
+	assert.Nil(t, got)
+}
+
+// Unwired, it must fail rather than answer 404: a 404 tells the issuer the
+// realm has no tenant.
+func TestResolveRealmTenant_NoDirectoryIsAnError(t *testing.T) {
+	svc, _, _, _ := newLifecycleTestService()
+
+	_, err := svc.ResolveRealmTenant(context.Background(), "tenant-acme")
+
+	require.Error(t, err)
+	var derr *domain.Error
+	assert.False(t, errors.As(err, &derr))
 }

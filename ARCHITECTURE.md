@@ -2,7 +2,7 @@
 
 This document describes the internal structure, dependency rules, and runtime data flows of `iam-realm-provisioner`.
 
-`iam-realm-provisioner` is a **private Go service** (`github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner`, Go 1.27.5) deployed as a containerised microservice (HPA 2–4 replicas), refining **IAM HLD v1.60 §5.2** (LLD **v1.65**, `docs/lld/iam-lld-realm-provisioner-service.md`; where LLD and HLD disagree, HLD is authoritative). It is the **single writer to the Keycloak Admin API** across the entire IAM subsystem (RP-INV-1, HLD §4.2/§5.2) and the system of record for the small amount of local state — realm identity, IdP config, reconciliation and idempotency ledgers — needed to make that writing safe, idempotent, and replayable. Org & Membership owns the application-side `tenants` row; this service owns Keycloak-side realm reality and its `tenant_realms` mirror (RP-D6) — neither writes the other's store. It ships as **two binaries from one image**: `cmd/server` (the mesh-only `/api/v1/internal` API, RP-1..RP-17, **four** inbound SQS consumers — membership-realm-q, tenant-realm-q, billing-realm-q, and the ADR-0009 Option C catalog-realm-q — and the transactional outbox runner) and `cmd/reconciler` (a single binary dispatched by `--job=<name>`, covering RP-C1..RP-C4, `orphaned-signup-reap`, `realm-converge` and three operational prune jobs, each its own Kubernetes CronJob). The service sits on **neither of the platform's two hot paths** (HLD §4.3) — work is bursty, coarse-grained tenant-lifecycle operations, where correctness, auditability, and idempotency matter more than latency.
+`iam-realm-provisioner` is a **private Go service** (`github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner`, Go 1.27.5) deployed as a containerised microservice (HPA 2–4 replicas), refining **IAM HLD v1.60 §5.2** (LLD **v1.69**, `docs/lld/iam-lld-realm-provisioner-service.md`; where LLD and HLD disagree, HLD is authoritative). It is the **single writer to the Keycloak Admin API** across the entire IAM subsystem (RP-INV-1, HLD §4.2/§5.2) and the system of record for the small amount of local state — realm identity, IdP config, reconciliation and idempotency ledgers — needed to make that writing safe, idempotent, and replayable. Org & Membership owns the application-side `tenants` row; this service owns Keycloak-side realm reality and its `tenant_realms` mirror (RP-D6) — neither writes the other's store. It ships as **three binaries from one image**: `cmd/server` (the mesh-only `/api/v1/internal` API, RP-1..RP-17, RP-19, **four** inbound SQS consumers — membership-realm-q, tenant-realm-q, billing-realm-q, and the ADR-0009 Option C catalog-realm-q — and the transactional outbox runner) and `cmd/reconciler` (a single binary dispatched by `--job=<name>`, covering RP-C1..RP-C4, `orphaned-signup-reap`, `realm-converge` and three operational prune jobs, each its own Kubernetes CronJob). The service sits on **neither of the platform's two hot paths** (HLD §4.3) — work is bursty, coarse-grained tenant-lifecycle operations, where correctness, auditability, and idempotency matter more than latency.
 
 **Does not own:** tenants-as-business-entities, memberships, roles, invitations (Org & Membership); JWT issuance / login (Keycloak itself); delegation, tender ACL, group-mapping, or the plan/department catalogues (sibling services extracted from Core); any per-user table (there is none — Keycloak is the sole store of user identity and credentials); secret material in Postgres (IdP secrets live only in OpenBao).
 
@@ -22,7 +22,7 @@ graph TD
     end
 
     subgraph adapters_in["Inbound Adapters  —  internal/adapter/inbound/"]
-        http_h["http/\nInternalHandler · router.go · middleware.go\nRP-1..RP-17 on /api/v1/internal"]
+        http_h["http/\nInternalHandler · router.go · middleware.go\nRP-1..RP-17, RP-19 on /api/v1/internal"]
         consumer["consumer/\nMembershipConsumer ← membership-realm-q (ADR-0009: catalog-aware grant/revoke)\nTenantConsumer     ← tenant-realm-q\nBillingConsumer    ← billing-realm-q\nCatalogConsumer    ← catalog-realm-q (ADR-0009 Option C, optional)"]
     end
 
@@ -68,6 +68,8 @@ graph TD
     reconciler  --> s3
     reconciler  --> eventbus
     reconciler  --> metrics
+    reconciler  --> orgmembership
+    reconciler  --> tokenservice
     http_h      --> service
     http_h      --> port
     http_h      --> requestctx
@@ -89,7 +91,7 @@ graph TD
     port        --> domain
 ```
 
-**Rule:** `domain` ← `port` ← `service` ← `adapter` ← `cmd`. `core/service` may also import `pkg/requestctx` and `internal/adapter/outbound/metrics` (observability leaf — documented exception, matching sibling convention: `mfa_service.go`, `idp_service.go`, `realm_config_service.go` import it directly to record business-outcome counters at the point of the outcome). Nothing else in `core/` imports `adapter/`. Tests import service and domain packages but are not part of the production dependency chain. Enforced in CI by `go-arch-lint` (`.go-arch-lint.yml`) plus five extra greps in `.github/scripts/arch-lint.sh`: **RP-INV-1** (`grep -rl "Nerzal/gocloak" --include="*.go" .` outside `internal/adapter/outbound/keycloak/` must be empty), **RLS-6** (`grep -rn "SET app\.tenant_id"` across `*.go`/`*.sql` must only ever appear as `SET LOCAL`), and three architectural invariants requiring logs/metrics/traces, database connections/config/operations, and SNS/SQS/outbox writes to flow through `platform-gincommon`/`platform-pgcommon`/`platform-events` respectively, with no independent second path.
+**Rule:** `domain` ← `port` ← `service` ← `adapter` ← `cmd`. `core/service` may also import `pkg/requestctx` and `internal/adapter/outbound/metrics` (observability leaf — documented exception, matching sibling convention: `mfa_service.go`, `idp_service.go`, `realm_config_service.go` import it directly to record business-outcome counters at the point of the outcome). Nothing else in `core/` imports `adapter/`. Tests import service and domain packages but are not part of the production dependency chain. Enforced in CI by `go-arch-lint` (`.go-arch-lint.yml`) plus four extra greps in `.github/scripts/arch-lint.sh`: **RP-INV-1** (`grep -rl "Nerzal/gocloak" --include="*.go" .` outside `internal/adapter/outbound/keycloak/` must be empty), **RLS-6** (`grep -rn "SET app\.tenant_id"` across `*.go`/`*.sql` must only ever appear as `SET LOCAL`), and three architectural invariants requiring logs/metrics/traces, database connections/config/operations, and SNS/SQS/outbox writes to flow through `platform-gincommon`/`platform-pgcommon`/`platform-events` respectively, with no independent second path.
 
 The `keycloak` adapter is its **own** arch-lint component, separate from the rest of `adapters_outbound`, so nothing else can compile against gocloak types without declaring a forbidden dependency — RP-INV-1 (this service is the *only* holder of a Keycloak admin credential in the entire platform) is thereby verified both structurally (component boundary) and textually (the grep). `Nerzal/gocloak` v15.1.0 is not a dependency of any sibling IAM service. Every mutating and read operation against Keycloak's Admin API is one method on `port.KeycloakAdmin` (`internal/core/port/keycloak_admin.go`, 32 methods: `CreateRealmFromTemplate`, `RegisterOIDCClients`, `MigrateUser`, `CreateTrialUser`, `CreateInvitedUser`, `CreateOrUpdateIdp`, `AssignRequiresMFA`, `RevokeUserSessions`, `ExportRealm`, `DeleteRealmIfExists`, `Ready`, the platform-automation service-account trio `CreateServiceAccountClient(realmName, clientID, jwksURL) (sub uuid.UUID, created bool, err error)` / `ClearServiceAccountKeysCache` / `DeleteServiceAccountClientIfExists` (§2.5, RP-17/RP-18), `EnsurePlatformRealm` (CD-52 item 2, §12.3 — converges `platform_operator` + `pci_owner_reviewer` roles, realm-wide OTP, short sessions), and the rest); exactly one adapter implements it.
 
@@ -116,9 +118,11 @@ graph LR
     keycloak(["adapter/outbound/keycloak\n(own component — RP-INV-1 sole gocloak import,\nCI-grepped by .github/scripts/arch-lint.sh)"])
     postgres(["adapter/outbound/postgres\n(own component — TxFromContext for eventbus)"])
     adapters_outbound(["adapters_outbound:\nadapter/outbound/eventbus\nadapter/outbound/openbao\nadapter/outbound/orgmembership\nadapter/outbound/s3\nadapter/outbound/tokenservice"])
+    catalog(["adapter/outbound/catalog\n(own component — may not depend on postgres)"])
+    sqspipeline(["adapter/inbound/sqspipeline\n(own component)"])
     adapters_inbound(["adapters_inbound:\nadapter/inbound/http\nadapter/inbound/consumer"])
     reconciler_jobs(["cmd/reconciler/jobs\n(own component)"])
-    cmd(["cmd:\ncmd/server\ncmd/reconciler"])
+    cmd(["cmd:\ncmd/server\ncmd/reconciler\ncmd/migrate"])
 
     %% deps.port
     port -->|mayDependOn| domain
@@ -130,7 +134,7 @@ graph LR
     service -->|mayDependOn| observability
 
     %% deps.observability
-    observability -->|mayDependOn| domain
+    %% (no internal dependencies)
 
     %% deps.keycloak
     keycloak -->|mayDependOn| domain
@@ -276,12 +280,13 @@ body-size cap (1 MB)
           RequireJSONContentType  — 415 on non-JSON body
             RequireSystemRole     — 403 unless rc.IsSystem() (defense-in-depth;
                                     RP-3/RP-11: RequireSystemOrCommercial;
-                                    RP-4: RequireCommercialSystem — commercial-system only)
+                                    RP-4: RequireCommercialSystem — commercial-system only;
+                                    RP-19: RequireSystemOrTokenIssuer)
               RequireIdempotencyKey / RequireOperatorRole  — per-route
                 Handler ← executes here
 ```
 
-`/healthz` and `/readyz` (`registerInfraRoutes`) and the docs surface (`registerDocsRoutes`, gated by `DocsConfig`) are registered **before** the internal group and carry none of this chain, so a load-balancer probe with no headers still gets `200`. `/healthz` is liveness — it never inspects a dependency; its one check is the platform-audit Runner's in-process heartbeat (`Runner.Alive()`), never an Audit Log outage; `/readyz` checks Postgres, sys-Postgres, the outbox runner, and Keycloak's admin-token bootstrap via each dependency's `Health(ctx)` (`Pinger` interface), returning `503` on any failure so it can shed load.
+`/healthz` and `/readyz` (`registerInfraRoutes`) and the docs surface (`registerDocsRoutes`, gated by `DocsConfig`) are registered **before** the internal group and carry none of this chain, so a load-balancer probe with no headers still gets `200`. `/healthz` is liveness — it never inspects a dependency; its one check is the platform-audit Runner's in-process heartbeat (`Runner.Alive()`), never an Audit Log outage; `/readyz` checks Postgres, sys-Postgres, the outbox runner, and OpenBao, Keycloak's admin-token bootstrap via each dependency's `Health(ctx)` (`Pinger` interface), returning `503` on any failure so it can shed load.
 
 ---
 
@@ -570,7 +575,7 @@ sequenceDiagram
     deactivate OMQ
     Note over OMQ: O&M settles tenants row · Audit · Notification · AuthZ cache invalidation
 
-    Note over SVC,OMQ: ── This service is ALSO a consumer — 3 inbound SQS queues, each its own -dlq (maxReceiveCount=5) ──
+    Note over SVC,OMQ: ── This service is ALSO a consumer — 4 inbound SQS queues, each its own -dlq (maxReceiveCount=5) ──
 
     participant SNS_M as SNS iam.membership.events (O&M-produced)
     participant Q1 as membership-realm-q
@@ -600,13 +605,14 @@ sequenceDiagram
 
 **Published: `iam.tenant.events`, 9 event types** — `TenantIdentityProvisioned`, `TenantRealmReady`, `TenantConverted`, `DirectPaidSignup`, `TrialExpired`, `TrialReactivated`, `TenantSuspended`, `TenantOffboarded`, `TenantReactivated{source=operator}`. O&M produces `TenantCreated`/`TrialStarted` on the *same* topic (co-producer, disjoint schema names, RP-D5). `TenantOffboarded` is emitted **only after** the S3 export has succeeded and the realm has been deleted (`export_s3_key` always references a durable object, RP-EVT-4); O&M consumes it for its own GDPR wipe and this service does not re-emit it. The envelope carries `{id (UUID v7), source=iam-realm-provisioner, tenant_id, trace_id, specversion, time, subject, actor, dataschema, data}` — `tenant_id` lives on the envelope, never inside `data`.
 
-**Consumed — 3 inbound SQS queues**, naming pattern `<topic-short>-<consumer-short>-q` (consumer short-name `realm`), each its own `-dlq` (`maxReceiveCount = 5`), deduped via `processed_events` composite PK `(event_id, consumer)` with `consumer ∈ {membership, tenant, billing}`:
+**Consumed — 4 inbound SQS queues**, naming pattern `<topic-short>-<consumer-short>-q` (consumer short-name `realm`), each its own `-dlq` (`maxReceiveCount = 5`), deduped via `processed_events` composite PK `(event_id, consumer)` with `consumer ∈ {membership, tenant, billing, catalog}`:
 
 | Queue | Topic | Filter | Handler |
 |---|---|---|---|
 | `membership-realm-q` | `iam.membership.events` | `DepartmentMembershipGranted`, `DepartmentMembershipLevelChanged`, `TenantRoleGranted`, `TenantRoleRevoked` | MFA-role sync (`MfaService.SyncRequiresMfa`; the owner's role is assigned by RP-1/RP-2 at creation, RP-D33) — unconditional assign-if-absent on grant, revoke on `TenantRoleRevoked` only after `OrgMembershipClient.HasResidualMFARequirement` (O&M's I-8) confirms no residual requirement. I-8 failure is **fail-open via SQS redelivery** (the message is not deleted), so MFA is never silently dropped. |
 | `tenant-realm-q` | `iam.tenant.events` | `TrialStarted` | Record local `trial_ends_at` (RP-4) — this service never queries O&M for expired trials, it's push-only |
 | `billing-realm-q` | `billing.events` | `TenantReactivated` (`source=billing`) | Re-enable a suspended dedicated realm (no-op if not suspended) |
+| `catalog-realm-q` (optional) | `iam.catalog.events` | `RoleCatalogChanged` | ADR-0009: invalidate the cached role, then `SyncRequiresMfa` for every current holder (platform-default roles page all live tenants) |
 
 **Downstream consumers of `iam.tenant.events` (Commercial domain, CD-26)** — owned by Commercial services, documented in `api/asyncapi.yaml` and LLD §7.4; not consumed by this service:
 
@@ -620,7 +626,7 @@ Each queue's consumer and handler are built by `internal/adapter/inbound/sqspipe
 
 Dedup is platform-events' `pkg/inbox` (`InboxRepository`, one `inbox.Store` per consumer): `ProcessOnce` claims `(event_id, consumer)` as the first statement of the transaction that also runs the handler's Postgres write, so a concurrent redelivery blocks on the claim and then sees a duplicate. `TenantConsumer` claims and writes in one `ProcessOnce`; `BillingConsumer` pre-checks `IsProcessed`, calls Keycloak `EnableRealm` outside any transaction (Keycloak-effect-first), then claims and writes; `MembershipConsumer` writes nothing locally — it pre-checks, reconciles in Keycloak, then claims, matching `iam-org-membership`. Unknown event types are silently ack'd, counted, and recorded in `processed_events` so a producer adding a type cannot storm the queue. This service **never self-consumes** the nine events it produces, and Billing-produced `TenantReactivated{source=billing}` arrives on a **different** topic than the operator-produced `TenantReactivated{source=operator}` this service itself emits (RP-D13) — the two are never confused. The domain migration `ALTER`s `outbox_events.payload` from JSONB to `text` (a PgBouncer simple-query bytea-hex workaround) and adds a normalize trigger, so `postgres.MigrateSchema` (run by the migrate hook Job, or at server startup when `RUN_MIGRATIONS` is not `false`) runs `outbox.ApplySchema` **before** the domain migration (MIG-2, inverted vs. some siblings) — `outbox_events` must already exist for the `ALTER` to apply.
 
-`cmd/server/main.go` starts the outbox runner (after `OUTBOX_STARTUP_JITTER` seconds of random delay, to avoid every replica's runner waking in lockstep) and all three SQS consumers together at the end of composition-root wiring. An unset consumer queue URL disables **that** consumer with a `WARN` log rather than failing startup — a partially-configured deployment degrades one inbound path, it doesn't crash the process.
+`cmd/server/main.go` starts the outbox runner (after `OUTBOX_STARTUP_JITTER` seconds of random delay, to avoid every replica's runner waking in lockstep) and all four SQS consumers together at the end of composition-root wiring. An unset consumer queue URL disables **that** consumer with a `WARN` log rather than failing startup — a partially-configured deployment degrades one inbound path, it doesn't crash the process.
 
 ---
 
@@ -645,7 +651,7 @@ graph LR
     end
 
     subgraph gincommon_only["Single wiring point — no service builds its own logger/registry/tracer"]
-        gc1["platform-gincommon/v2 v2.7.0\nZap logging · Prometheus registry · OTel tracer provider\nall constructed ONCE via gincommon.Config in cmd/server/main.go\nand cmd/reconciler/main.go — every adapter/service receives\nthe already-built Logger/Registerer, never builds its own"]
+        gc1["platform-gincommon/v2 v2.13.1\nZap logging · Prometheus registry · OTel tracer provider\nall constructed ONCE via gincommon.Config in cmd/server/main.go\nand cmd/reconciler/main.go — every adapter/service receives\nthe already-built Logger/Registerer, never builds its own"]
     end
 
     subgraph prom["Prometheus  →  /metrics on dedicated METRICS_PORT (never shares a listener)"]
@@ -672,7 +678,7 @@ metric_status: proposed. Every series: {domain=iam, service=iam-realm-provisione
         l3["RLS violation log — ERROR, 1% sampled (rls_violation_log)"]
     end
 
-    subgraph db_obs["Database observability (platform-pgcommon/v2 v2.0.2)"]
+    subgraph db_obs["Database observability (platform-pgcommon/v2 v2.2.1)"]
         db1["pgx pool metrics — acquire_count/duration, idle/acquired conns"]
         db2["SlowQueryTracer — WARN log > SlowQueryThreshold"]
     end
@@ -721,7 +727,7 @@ metric_status: proposed. Every series: {domain=iam, service=iam-realm-provisione
 
 **Structured log fields:** `tenant_id`, `operation`, `idempotency_key`, `keycloak_realm`, `actor` — never the admin token, any password seed, or an IdP secret. Slow queries > 200 ms log at WARN with `tenant_id` redacted; RLS violations log at ERROR (1% sampled).
 
-**Graceful shutdown.** On `SIGTERM`, `cmd/server/main.go` first drains in parallel (bounded by `httpDrainTimeout`, 30s): the HTTP and metrics servers, the three SQS consumers' in-flight messages, and any detached RP-3 conversions and RP-4 reverts (`ProvisioningService.Drain`). It then stops the outbox runner (its current batch, `OUTBOX_DRAIN_TIMEOUT`) in parallel with the platform-audit Runner (`auditStopTimeout`, 10s), cancels background goroutines, and closes both pools on a fresh 10s budget before flushing logs and traces via `gincommon.Shutdown`. `terminationGracePeriodSeconds = 75` covers that sum. At-least-once delivery plus `processed_events` makes a mid-drain redelivery safe; a conversion still running at the deadline leaves its key `in_progress`, and a retry reclaims it after `IDEMPOTENCY_IN_PROGRESS_LEASE`.
+**Graceful shutdown.** On `SIGTERM`, `cmd/server/main.go` first drains in parallel (bounded by `httpDrainTimeout`, 30s): the HTTP and metrics servers, the four SQS consumers' in-flight messages, and any detached RP-3 conversions and RP-4 reverts (`ProvisioningService.Drain`). It then stops the outbox runner (its current batch, `OUTBOX_DRAIN_TIMEOUT`) in parallel with the platform-audit Runner (`auditStopTimeout`, 10s), cancels background goroutines, and closes both pools on a fresh 10s budget before flushing logs and traces via `gincommon.Shutdown`. `terminationGracePeriodSeconds = 75` covers that sum. At-least-once delivery plus `processed_events` makes a mid-drain redelivery safe; a conversion still running at the deadline leaves its key `in_progress`, and a retry reclaims it after `IDEMPOTENCY_IN_PROGRESS_LEASE`.
 
 ---
 
@@ -756,10 +762,10 @@ sequenceDiagram
 
     Pool ->>+ DB: BEGIN
     Pool ->> DB: SELECT set_config('app.tenant_id', '{tenantID}', true)
-    Note over DB: is_local => true ⇒ SET LOCAL semantics.<br/>Value scoped to THIS transaction only.<br/>Never a session-scoped SET — would persist on a pooled<br/>PgBouncer backend and leak across tenants (RLS-6 hazard).<br/>CI greps every .go file for a non-LOCAL SET app.tenant_id (arch-lint.sh).
+    Note over DB: is_local => true ⇒ SET LOCAL semantics.<br/>Value scoped to THIS transaction only.<br/>Never a session-scoped SET — would persist on a pooled<br/>PgBouncer backend and leak across tenants (RLS-6 hazard).<br/>CI greps every .go file for a non-LOCAL SET app.tenant_id (validate-quality.yml).
 
     Pool ->> DB: SELECT / UPDATE / INSERT (application query)
-    Note over DB: FORCE ROW LEVEL SECURITY on the 6 tenant-scoped tables<br/>(tenant_realms, keycloak_idp_configs, keycloak_idp_config_validations,<br/>realm_config_reconciliations, provisioning_operations (not pending_audit_entries, LLD v1.41)):<br/>  REVOKE ALL FROM PUBLIC<br/>  POLICY tenant_isolation USING (rls_check_tenant(tenant_id, 'tenant_realms'))<br/>                          WITH CHECK (rls_check_tenant(tenant_id, 'tenant_realms'))<br/>  — second arg is a literal per table (its own name), passed through for the audit log<br/>app_tenant_id — STABLE SECURITY DEFINER, reads current_setting('app.tenant_id', true),<br/>returns NULL on any error (missing/malformed) — fail closed.<br/>rls_check_tenant — STABLE STRICT SECURITY DEFINER, true iff p_tenant_id = app_tenant_id() —<br/>on mismatch/missing GUC, 1%-sampled log_rls_violation() insert into rls_violation_log (Layer 3),<br/>self-swallowing so a logging failure never aborts the caller's transaction.
+    Note over DB: FORCE ROW LEVEL SECURITY on the 6 tenant-scoped tables<br/>(tenant_realms, keycloak_idp_configs, keycloak_idp_config_validations,<br/>realm_config_reconciliations, provisioning_operations, pending_audit_entries):<br/>  REVOKE ALL FROM PUBLIC<br/>  POLICY tenant_isolation USING (rls_check_tenant(tenant_id, 'tenant_realms'))<br/>                          WITH CHECK (rls_check_tenant(tenant_id, 'tenant_realms'))<br/>  — second arg is a literal per table (its own name), passed through for the audit log<br/>app_tenant_id — STABLE SECURITY DEFINER, reads current_setting('app.tenant_id', true),<br/>returns NULL on any error (missing/malformed) — fail closed.<br/>rls_check_tenant — STABLE STRICT SECURITY DEFINER, true iff p_tenant_id = app_tenant_id() —<br/>on mismatch/missing GUC, 1%-sampled log_rls_violation() insert into rls_violation_log (Layer 3),<br/>self-swallowing so a logging failure never aborts the caller's transaction.
 
     DB -->> Pool: rows (tenant-scoped) or WITH CHECK violation
 
@@ -770,14 +776,14 @@ sequenceDiagram
     Pool ->>+ PGB: release backend to pool
     PGB -->>- Pool: connection returned (safe to hand to next tenant — no residual GUC)
 
-    Note over DB,PGB: Canonical RLS Case 5 test (test/postgres/rls_test.go, RLS-6):<br/>Pool pinned to MaxConns=1 — tenant A tx → commit → return conn →<br/>tenant B tx on the SAME backend → assert B sees 0 of A's rows.<br/>Structural tests additionally confirm all 5 tables have<br/>rowsecurity=true AND forcerowsecurity=true, and that outbox_events/<br/>processed_events/exporter_watermarks are deliberately exempt (3 RLS-exempt operational tables).
+    Note over DB,PGB: Canonical RLS Case 5 test (test/postgres/rls_test.go, RLS-6):<br/>Pool pinned to MaxConns=1 — tenant A tx → commit → return conn →<br/>tenant B tx on the SAME backend → assert B sees 0 of A's rows.<br/>Structural tests additionally confirm all 6 tables have<br/>rowsecurity=true AND forcerowsecurity=true, and that outbox_events/<br/>processed_events/exporter_watermarks are deliberately exempt (3 RLS-exempt operational tables).
 
     Note over MW,DB: Cross-tenant reads (reconciler jobs, RP-13 whole-estate audit) use a<br/>SEPARATE BYPASSRLS pool (sysPool, realm_provisioner_migrator role) with<br/>NO GUCProvider at all — never the app pool with an empty GUC, which would<br/>see 0 rows under RLS rather than leaking (FAIL-5).
 
-    Note over MW,DB: rls_violation_log itself has RLS deliberately DISABLED (audit-only,<br/>9th table) so log_rls_violation() writing to it cannot recurse into its<br/>own policy check.
+    Note over MW,DB: rls_violation_log itself has RLS deliberately DISABLED (audit-only,<br/>10th table) so log_rls_violation() writing to it cannot recurse into its<br/>own policy check.
 ```
 
-`GUCProvider = pgcommon.GUCSetFromContext` is set once, at pool construction in `cmd/server/main.go` — the single security-critical wiring line. Every write **and every read** on the request path goes through `RunInTx`, so `set_config('app.tenant_id', ..., is_local => true)` runs inside the same transaction as the application query on every checkout, never a session-scoped `SET` (which would persist on a pooled PgBouncer backend and leak a tenant's GUC to the next request — RLS-6). All 7 tables carry `ALTER TABLE ... ENABLE/FORCE ROW LEVEL SECURITY` + `REVOKE ALL FROM PUBLIC` + a `tenant_isolation` policy where applicable; only a `BYPASSRLS` role can bypass it, and the app role `realm_provisioner_app` is never granted `BYPASSRLS` (the migration's final `DO $$` block actively strips it if ever found set, logging a `WARNING` if it lacks privilege to fix it — a defense-in-depth self-heal, MIG-3/MIG-5). A third role, `admin_readonly` (`NOLOGIN BYPASSRLS`), exists purely for cross-tenant compliance/support `SELECT`s and is never used by application code.
+`GUCProvider = pgcommon.GUCSetFromContext` is set once, at pool construction in `cmd/server/main.go` — the single security-critical wiring line. Every write **and every read** on the request path goes through `RunInTx`, so `set_config('app.tenant_id', ..., is_local => true)` runs inside the same transaction as the application query on every checkout, never a session-scoped `SET` (which would persist on a pooled PgBouncer backend and leak a tenant's GUC to the next request — RLS-6). All 6 tenant-scoped tables carry `ALTER TABLE ... ENABLE/FORCE ROW LEVEL SECURITY` + `REVOKE ALL FROM PUBLIC` + a `tenant_isolation` policy where applicable; only a `BYPASSRLS` role can bypass it, and the app role `realm_provisioner_app` is never granted `BYPASSRLS` (the migration's final `DO $$` block actively strips it if ever found set, logging a `WARNING` if it lacks privilege to fix it — a defense-in-depth self-heal, MIG-3/MIG-5). A third role, `admin_readonly` (`NOLOGIN BYPASSRLS`), exists purely for cross-tenant compliance/support `SELECT`s and is never used by application code.
 
 ### The `sysPool` — the BYPASSRLS side of every pool pair
 
@@ -909,8 +915,8 @@ The `Dockerfile` builds and copies **three** entrypoints into the distroless fin
 
 | Binary | Path in image | Purpose |
 |---|---|---|
-| `iam-realm-provisioner-server` | `/iam-realm-provisioner-server` | HTTP server (`cmd/server`) — long-running, serves `/api/v1/internal/*`, runs the outbox + 3 SQS consumers + the platform-audit outbox Runner (AL-5) |
-| `iam-realm-provisioner-reconciler` | `/iam-realm-provisioner-reconciler` | Single-binary reconciler dispatched by `--job=<name>` (`cmd/reconciler`) — one-shot, invoked by 7 K8s CronJobs |
+| `iam-realm-provisioner-server` | `/iam-realm-provisioner-server` | HTTP server (`cmd/server`) — long-running, serves `/api/v1/internal/*`, runs the outbox + 4 SQS consumers + the platform-audit outbox Runner (AL-5) |
+| `iam-realm-provisioner-reconciler` | `/iam-realm-provisioner-reconciler` | Single-binary reconciler dispatched by `--job=<name>` (`cmd/reconciler`) — one-shot, invoked by 9 scheduled K8s CronJobs (+ the on-demand `mfa-role-backfill`) |
 | `migrate` | `/migrate` | Schema migration (`cmd/migrate`, `postgres.MigrateSchema`) — the Helm pre-install/pre-upgrade hook Job |
 | (data) | `/deploy/keycloak/realm-template.json` | The realm template `REALM_TEMPLATE_PATH` points at (§12.2) |
 
@@ -925,7 +931,7 @@ Two-stage Dockerfile: a Go builder stage compiles the binaries, the runtime stag
 | `trial-expiry` | `0 2 * * *` | RP-C1: sweep local `tenant_realms` for expired shared-realm trials; call RP-12 per tenant. **Never queries O&M.** |
 | `trial-hard-delete` | `0 3 * * *` | RP-C2: past `TRIAL_GRACE_DAYS`, hard-delete shared-realm trial users and the `platform-automation-<tenant_id>` client, then scrub the local row; atomically erases PII from `keycloak_idp_configs`, `keycloak_idp_config_validations`, `realm_config_reconciliations`, `provisioning_operations` via `NewGDPRScrubFn` (never `pending_audit_entries`: undelivered audit records, LLD v1.41) (`gdpr.go`, BYPASSRLS transaction) |
 | `orphaned-signup-reap` | `17 * * * *` | §8.7 (Signup BFF gap A-3): reap RP-1 signups O&M never created a tenant for — `strategy='shared' AND status='active' AND trial_ends_at IS NULL` (no `TrialStarted`), every other lifecycle column NULL, older than `ORPHAN_SIGNUP_AFTER` (48h). Re-checks the row `FOR UPDATE`, hard-deletes the shared-realm users and automation client, revokes the Token Service principal (TS-7), then scrubs PII + soft-deletes the row exactly like RP-C2. No event. |
-| `subscription-lapse` | `0 2 * * *` | RP-C3: `cancelled → suspended → offboarded`, two phases sharing one `RECONCILER_BATCH_LIMIT` budget — suspend polls O&M's I-16 lapse list (WARN + skip if `ORG_MEMBERSHIP_BASE_URL` is unset), offboard always runs against local `suspension_source='billing_lapse'` rows past `RETENTION_DAYS`; offboard phase atomically erases PII from the same five tables via `NewGDPRScrubFn` (`gdpr.go`, BYPASSRLS transaction) |
+| `subscription-lapse` | `0 2 * * *` | RP-C3: `cancelled → suspended → offboarded`, two phases sharing one `RECONCILER_BATCH_LIMIT` budget — suspend polls O&M's I-16 lapse list (WARN + skip if `ORG_MEMBERSHIP_BASE_URL` is unset), offboard always runs against local `suspension_source='billing_lapse'` rows past `RETENTION_DAYS`; offboard phase atomically erases PII from the same four tables via `NewGDPRScrubFn` (`gdpr.go`, BYPASSRLS transaction) |
 | `realm-config-reconcile` | `*/10 * * * *` | RP-C4: retry every `realm_config_reconciliations` row in `status='pending'`; past `RECONCILER_MAX_ATTEMPTS` (default 20) a row moves to a terminal `failed` status instead of retrying forever (poison-pill cap) |
 | `outbox-prune` | `0 4 * * *` | Prune published `outbox_events` past `OUTBOX_RETENTION_DAYS` |
 | `processed-events-prune` | `30 4 * * *` | Prune `processed_events` past `PROCESSED_EVENTS_TTL_DAYS` |
@@ -969,7 +975,7 @@ Rolling deploy, 2 replicas. `migrate.Runner` `lock_timeout=30s`. Additive change
 
 - **E2E** (`test/e2e/`, `-tags=e2e`): trial provision → convert; IdP configure blocked then allowed; suspend/reactivate; idempotency replay.
 
-- **Smoke** (`make test-smoke`, CI only, `.github/scripts/smoke-tests.sh`) checks the CI-built image (`/healthz` 200, `/asyncapi.yaml` serves the real spec) and fail-fast on missing required env.
+- **Smoke** (CI only, `.github/scripts/smoke-tests.sh`) checks the CI-built image (`/healthz` 200, `/asyncapi.yaml` serves the real spec) and fail-fast on missing required env.
 
 Coverage is measured over `./cmd/...`, `./internal/...`, and `./pkg/...` (`COVER_PKG_LIST` in the Makefile — `cmd/...` is included so composition-root helpers like the gauge exporters and reconciler jobs are counted too), merged across the unit/postgres/integration suites (`scripts/merge_coverage.py`). Currently **96.2%** (rev 1.21, every suite passing; it was 97.8% at rev 1.17, before the rev 1.20–1.21 library, audit-delivery and production-readiness code landed), up from 92.2% before rev 1.17. A rev-1.16 pass judged the remaining gap — composition-root wiring in `cmd/server/main.go`/`cmd/reconciler/main.go`'s `run()` — unreachable without a live Postgres/Keycloak/AWS connection and set a ~92.6% practical ceiling; rev 1.17's new `cmd/server/main_integration_test.go`/`cmd/reconciler/main_integration_test.go`/`cmd/server/exporters_integration_test.go` (`//go:build integration`, real Postgres testcontainers) proved otherwise, exploiting `signal.Notify`'s pre-empt-default-terminate behavior to safely signal-test `main()` in-process. The CI coverage gate's floor moved to 95% accordingly. See [CONTRIBUTING.md](CONTRIBUTING.md) for the coverage gate.
 
@@ -997,7 +1003,7 @@ Before a downstream service subscribes to `iam.tenant.events`, verify the follow
 - [ ] Do not assume SNS preserves delivery order — a `TenantIdentityProvisioned` and a later `TenantConverted` for the same tenant can theoretically be redelivered out of order; handle via upsert-style projections, not insert-only
 
 **Infrastructure**
-- [ ] Configure a DLQ on the SQS subscription queue with `maxReceiveCount ≤ 5` — matches all three of this service's own inbound queues (`membership-realm-q`, `tenant-realm-q`, `billing-realm-q`)
+- [ ] Configure a DLQ on the SQS subscription queue with `maxReceiveCount ≤ 5` — matches all four of this service's own inbound queues (`membership-realm-q`, `tenant-realm-q`, `billing-realm-q`, `catalog-realm-q`)
 - [ ] Enforce `aws:SourceArn == <SNS_TOPIC_TENANT_ARN>` in the SQS queue resource policy
 
 **Observability**
@@ -1016,7 +1022,7 @@ The full CI/CD schema-governance pipeline — registration, orphan detection, pr
 
 What **is** enforced today:
 - **`internal/eventschema/asyncapi_drift_test.go`** — this repo's CI-enforceable substitute for a live AWS Glue Schema Registry comparison. It asserts `api/asyncapi.yaml`'s `iamTenantEvents` channel message list and `eventschema.ByEventType`'s map keys name exactly the same 9 events; `internal/eventschema/` is the one schema-governance workspace in this repo (no separate design-time-vs-runtime split the way a lifecycle-managed service might have).
-- **`platform-schemagov`** (`schema-gov`, a Python 3.12 CLI installed from source in CI (`pip install git+…/platform-schemagov.git@v0.4.0`, authorized by the org `GO_PRIVATE_TOKEN` secret) because the GHCR package's Actions-access allow-list doesn't include this repo and `docker pull` returns `denied`; the `ghcr.io/bcbp-solutions-fzc-llc/platform-schemagov:0.4` image is used only by local `make` targets — zero Go-code presence) validates `api/asyncapi.yaml` against the shared `iam-tenant-events` Glue registry and fails the PR on drift — `schema-registry.yml`'s `pr-check` job, triggered on a PR touching `api/asyncapi.yaml`/`internal/eventschema/` — and drives the full registration/diff/prune/health pipeline above. `validate-quality.yml` itself carries no schema step; the drift gate lives entirely in `schema-registry.yml`. `api/asyncapi.yaml` must land in the same PR as any Glue version bump.
+- **`platform-schemagov`** (`schema-gov`, a Python 3.12 CLI installed from source in CI (`pip install git+…/platform-schemagov.git@v0.5.0`, authorized by the org `GO_PRIVATE_TOKEN` secret) because the GHCR package's Actions-access allow-list doesn't include this repo and `docker pull` returns `denied`; the `ghcr.io/bcbp-solutions-fzc-llc/platform-schemagov:0.5` image is used only by local `make` targets — zero Go-code presence) validates `api/asyncapi.yaml` against the shared `iam-tenant-events` Glue registry and fails the PR on drift — `schema-registry.yml`'s `pr-check` job, triggered on a PR touching `api/asyncapi.yaml`/`internal/eventschema/` — and drives the full registration/diff/prune/health pipeline above. `validate-quality.yml` itself carries no schema step; the drift gate lives entirely in `schema-registry.yml`. `api/asyncapi.yaml` must land in the same PR as any Glue version bump.
 - Nine subjects are registered on the shared `iam-tenant-events` Glue registry (O&M registers `TenantCreated`/`TrialStarted` on the same registry — disjoint names, RP-D5, no collision risk). `schema-prune.yml` hard-blocks its `--execute` path whenever either O&M name is present in the registry — which, since this service never has a local file for them, is always — because the underlying CLI has no name-exclusion flag and `--execute` deletes every orphan candidate it finds.
 
 ---
@@ -1037,7 +1043,7 @@ STRIDE analysis of `iam-realm-provisioner`. Every row is grounded in a real mech
 | **Information Disclosure** | RP-13's whole-estate IdP portability audit leaks a tenant's IdP secret while reporting on it | `IdpService.PortabilityAudit` | Re-runs `ValidateIdpConfig` against each stored config's **non-secret** `Config` only — it never re-reads a secret from OpenBao to produce its report |
 | **Denial of Service** | A migration/provisioning burst overwhelms the Keycloak Admin API itself | `keycloak/` rate limiter (`KEYCLOAK_RATE_LIMIT_RPS`) | Client-side token-bucket limiter; `Wait()` blocks rather than rejecting, smoothing a conversion burst instead of failing it — this limiter, not replica count, is the real throughput ceiling (§9.4/§21.1) |
 | **Denial of Service** | The same rate limiter, misconfigured too low, throttles a legitimate large conversion into missing its SLO | `keycloak/` rate limiter | `KEYCLOAK_RATE_LIMIT_RPS` is operator-tunable via config, not hardcoded; `test/load/` reports p50/p95/p99 per-user migration latency against the configured budget so a too-low value is caught before production |
-| **Denial of Service** | The in-process outbox runner goroutine starves the 3 SQS consumer loops or vice versa under sustained load | Outbox runner (in-process, shares CPU with the server) | `OUTBOX_BATCH_SIZE` (default 50, `FOR UPDATE SKIP LOCKED`) caps per-cycle work; `outbox_events` is durable regardless of runner availability, so a starved runner delays publish, it never loses an event; `OUTBOX_DRAIN_TIMEOUT` bounds how long shutdown waits for the current batch |
+| **Denial of Service** | The in-process outbox runner goroutine starves the 4 SQS consumer loops or vice versa under sustained load | Outbox runner (in-process, shares CPU with the server) | `OUTBOX_BATCH_SIZE` (default 50, `FOR UPDATE SKIP LOCKED`) caps per-cycle work; `outbox_events` is durable regardless of runner availability, so a starved runner delays publish, it never loses an event; `OUTBOX_DRAIN_TIMEOUT` bounds how long shutdown waits for the current batch |
 | **Denial of Service** | A caller replays or floods the same `Idempotency-Key` | `provisioning_operations` ledger | `in_progress` serialises concurrent duplicates of the same key to `409 operation_in_progress`; a `succeeded` key replays the stored result with **no** second Keycloak call (IDEMP-3), so a flood of the same key never multiplies Keycloak load |
 | **Elevation of Privilege** | A non-HTTP code path (SQS consumer, CronJob) touches a tenant-scoped table without a bound GUC | Background workers | Every tenant-scoped repository call outside `GUCBridgeMiddleware` either runs on the app pool inside a `RunInTx` that itself binds the GUC, or explicitly uses the separate `sysPool` (`BYPASSRLS`, no `GUCProvider`) for cross-tenant sweeps — there is no third path that reaches a tenant-scoped table with neither |
 | **Elevation of Privilege** | A downstream consumer treats one of the 9 published events as an authorization grant rather than a point-in-time fact | Downstream consumers of `iam.tenant.events` | Consumer conformance checklist (above): events are at-least-once, may arrive out of order, and reflect a snapshot that can be superseded before consumption — a decision-critical access change must re-read authoritative state, not trust the payload alone |
@@ -1052,13 +1058,13 @@ A Swagger UI **is** mounted, alongside the AsyncAPI event-contract viewer — bo
 
 | Handler | Route | Gating | Purpose |
 |---|---|---|---|
-| `swaggerFiles`/`ginSwagger` | `GET /swagger/*any` | `DocsConfig.active()` | `swag`-generated OpenAPI 2.0 UI for the mesh-internal REST contract (all 17 RP-1..RP-17 handlers, custom-themed via `SwaggerThemeHandler`/`SwaggerInitializerHandler`) |
+| `swaggerFiles`/`ginSwagger` | `GET /swagger/*any` | `DocsConfig.active()` | `swag`-generated OpenAPI 2.0 UI for the mesh-internal REST contract (all 18 handlers (RP-1..RP-17, RP-19), custom-themed via `SwaggerThemeHandler`/`SwaggerInitializerHandler`) |
 | `AsyncAPIHandler` | `GET /asyncapi` | `DocsConfig.active()` | Interactive server-side HTML dashboard for `api/asyncapi.yaml` (search, dark/light theme, deep-linkable schema fields — ported from `iam-org-membership`'s equivalent viewer) |
 | `AsyncAPIYAMLHandler` | `GET /asyncapi.yaml` | `DocsConfig.active()` | Serves the raw embedded spec bytes |
 
-`DocsConfig.active()` is `Environment != "production" || Enabled` (`router.go`) — the docs surface is always mounted outside production, and in production is opt-in via `DOCS_ENABLED`. When mounted in production **and** `DOCS_AUTH_TOKEN` is set, all three routes are additionally wrapped in a bearer-token check (`Authorization: Bearer <token>`, `401` otherwise); outside production, or with no token configured, there is no auth gate on any route. All three routes get `X-Frame-Options: DENY` and `X-Content-Type-Options: nosniff` headers regardless.
+`DocsConfig.active()` is `Environment != "prod" || Enabled` (`router.go`) — the docs surface is always mounted outside production, and in production is opt-in via `DOCS_ENABLED`. When mounted in production **and** `DOCS_AUTH_TOKEN` is set, all three routes are additionally wrapped in a bearer-token check (`Authorization: Bearer <token>`, `401` otherwise); outside production, or with no token configured, there is no auth gate on any route. All three routes get `X-Frame-Options: DENY` and `X-Content-Type-Options: nosniff` headers regardless.
 
-`api/asyncapi.yaml` is compiled into the binary via `//go:embed asyncapi.yaml` (`api/embed.go`'s `AsyncAPISpec []byte`), not read from disk at runtime — the Dockerfile's distroless final stage copies only the two compiled binaries, not the source tree, so a disk-read-relative-path approach would 404/500 in the deployed container. `AsyncAPIYAMLHandler` serves `apispec.AsyncAPISpec` directly, already an in-memory `[]byte`; `AsyncAPIHandler` parses those same embedded bytes to render the interactive dashboard. The Swagger spec (`docs/swagger/{docs.go,swagger.json,swagger.yaml}`) is checked-in, generated output — `make swag` regenerates it from `@Summary`/`@Router` annotations on every handler plus `cmd/server/swagger_info.go`'s global API metadata (`-g swagger_info.go -d cmd/server,internal/adapter/inbound/http`); `docs/swagger`'s generated `docs.go` is blank-imported by `cmd/server/main.go` to self-register the spec at init. `make swag-check` (`.github/scripts/check-swagger-stale.sh`, matching `iam-org-membership`'s identical script) runs `make swag` in place, then `git diff --quiet -- docs/swagger/` — any resulting change means a handler's annotations were edited without a regenerate-and-commit, and the script fails with the exact `git add`/`git commit` command to fix it (the Swagger-side mirror of `make schema-verify`'s AsyncAPI/Glue drift check). Wired into `validate-quality.yml` as a "Swagger staleness check" step.
+`api/asyncapi.yaml` is compiled into the binary via `//go:embed asyncapi.yaml` (`api/embed.go`'s `AsyncAPISpec []byte`), not read from disk at runtime — the Dockerfile's distroless final stage copies only the three compiled binaries, not the source tree, so a disk-read-relative-path approach would 404/500 in the deployed container. `AsyncAPIYAMLHandler` serves `apispec.AsyncAPISpec` directly, already an in-memory `[]byte`; `AsyncAPIHandler` parses those same embedded bytes to render the interactive dashboard. The Swagger spec (`docs/swagger/{docs.go,swagger.json,swagger.yaml}`) is checked-in, generated output — `make swag` regenerates it from `@Summary`/`@Router` annotations on every handler plus `cmd/server/swagger_info.go`'s global API metadata (`-g swagger_info.go -d cmd/server,internal/adapter/inbound/http`); `docs/swagger`'s generated `docs.go` is blank-imported by `cmd/server/main.go` to self-register the spec at init. `make swag-check` (`.github/scripts/check-swagger-stale.sh`, matching `iam-org-membership`'s identical script) runs `make swag` in place, then `git diff --quiet -- docs/swagger/` — any resulting change means a handler's annotations were edited without a regenerate-and-commit, and the script fails with the exact `git add`/`git commit` command to fix it (the Swagger-side mirror of `make schema-verify`'s AsyncAPI/Glue drift check). Wired into `validate-quality.yml` as a "Swagger staleness check" step.
 
 ---
 
@@ -1085,9 +1091,9 @@ graph LR
         arch["ARCHITECTURE.md\nembeds mermaid blocks + prose"]
         claude[".claude/CLAUDE.md + siblings\narchitecture.md · database-schema.md\napi-caching-events.md · request-flows.md · operations.md"]
         readme["README.md\nmental model · API/event overview · onboarding"]
-        asyncapi_yaml["api/asyncapi.yaml\nAsyncAPI 3.0 — iam-tenant-events SNS contract\n(9 published + 6 consumed)"]
-        swag_annot["@Summary/@Router annotations\non all 17 RP-1..RP-17 handlers +\ncmd/server/swagger_info.go"]
-        lld["docs/lld/iam-lld-realm-provisioner-service.md\nLLD v1.55"]
+        asyncapi_yaml["api/asyncapi.yaml\nAsyncAPI 3.0 — iam-tenant-events SNS contract\n(9 published + 7 consumed)"]
+        swag_annot["@Summary/@Router annotations\non all 18 handlers +\ncmd/server/swagger_info.go"]
+        lld["docs/lld/iam-lld-realm-provisioner-service.md\nLLD v1.69"]
     end
 
     subgraph rendered["Rendered by"]
@@ -1113,10 +1119,10 @@ graph LR
 |----------|-------------|
 | [`.claude/architecture.md`](.claude/architecture.md) | Clean Architecture directory tree, shared library integration, dep rules |
 | [`.claude/database-schema.md`](.claude/database-schema.md) | Tables, enums, RLS/migration/trigger invariants |
-| [`.claude/api-caching-events.md`](.claude/api-caching-events.md) | Endpoint catalogue (RP-1..RP-17), cache keys, event catalogue |
+| [`.claude/api-caching-events.md`](.claude/api-caching-events.md) | Endpoint catalogue (RP-1..RP-17, RP-19), cache keys, event catalogue |
 | [`.claude/request-flows.md`](.claude/request-flows.md) | Provisioning, conversion, IdP, MFA, lapse, GDPR ordering |
 | [`.claude/operations.md`](.claude/operations.md) | Security, observability, configuration, deployment, CI/CD, dependency degradation matrix |
 | [`docs/architecture/README.md`](docs/architecture/README.md) | Standalone Mermaid diagram set index (the 9 `.mmd` files embedded above) |
-| [`docs/lld/iam-lld-realm-provisioner-service.md`](docs/lld/iam-lld-realm-provisioner-service.md) | Full LLD (v1.55) — §15 GDPR scrub, §16 open-question register, §17 error taxonomy, §18.10 dependency table, §19 migration strategy, §25 frozen name inventory |
+| [`docs/lld/iam-lld-realm-provisioner-service.md`](docs/lld/iam-lld-realm-provisioner-service.md) | Full LLD (v1.69) — §15 GDPR scrub, §16 open-question register, §17 error taxonomy, §18.10 dependency table, §19 migration strategy, §25 frozen name inventory |
 
 Render a diagram locally: open any `.mmd` file in a Mermaid-aware IDE (VS Code + Mermaid Preview, IntelliJ + Mermaid plugin) or paste into [mermaid.live](https://mermaid.live).

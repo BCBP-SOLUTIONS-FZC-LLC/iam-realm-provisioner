@@ -154,6 +154,21 @@ func RequireSystemOrCommercial() gin.HandlerFunc {
 	}
 }
 
+// RequireSystemOrTokenIssuer gates RP-19 (GET /realms/:realm/tenant), the one
+// route the platform token issuer may call (ADR-0010). The issuer sends
+// iam-system until Org & Membership adds its own token-issuer-system
+// principal, so both are accepted. token-issuer-system passes no other gate.
+func RequireSystemOrTokenIssuer() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		rc, ok := requestctx.FromContext(c.Request.Context())
+		if !ok || (!rc.IsSystem() && !rc.IsTokenIssuer()) {
+			gincommon.AbortWithProblem(c, problem.NewError(realmInsufficientRole, "route requires iam-system or token-issuer-system role (RP-19)"))
+			return
+		}
+		c.Next()
+	}
+}
+
 // RequireCommercialSystem gates RP-4 (POST /tenants/:id/revert-conversion)
 // to commercial-system (Billing) alone. Billing learns of a reversal only
 // from its own B-O8 call — it does not consume TrialReactivated — so a

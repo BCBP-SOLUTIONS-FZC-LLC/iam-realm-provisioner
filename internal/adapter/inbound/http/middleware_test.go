@@ -424,3 +424,32 @@ func resolveTargetTenant(headers map[string]string, path, body string) map[strin
 	out["x-tenant-id"] = uuid.NewString()
 	return out
 }
+
+func TestRequireSystemOrTokenIssuer(t *testing.T) {
+	tests := []struct {
+		name       string
+		rc         *requestctx.RequestContext
+		wantStatus int
+	}{
+		{"no request context", nil, http.StatusForbidden},
+		{"no roles", &requestctx.RequestContext{}, http.StatusForbidden},
+		{"commercial-system", &requestctx.RequestContext{Roles: []string{"commercial-system"}}, http.StatusForbidden},
+		{"platform_operator alone", &requestctx.RequestContext{Roles: []string{"platform_operator"}}, http.StatusForbidden},
+		{"iam-system", &requestctx.RequestContext{Roles: []string{"iam-system"}}, http.StatusOK},
+		{"token-issuer-system", &requestctx.RequestContext{Roles: []string{"token-issuer-system"}}, http.StatusOK},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := gin.New()
+			r.GET("/probe", func(c *gin.Context) {
+				if tc.rc != nil {
+					c.Request = c.Request.WithContext(requestctx.WithContext(c.Request.Context(), tc.rc))
+				}
+			}, RequireSystemOrTokenIssuer(), func(c *gin.Context) { c.Status(http.StatusOK) })
+			rec := doRequest(r, http.MethodGet, "/probe", nil, "")
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("expected %d, got %d: %s", tc.wantStatus, rec.Code, rec.Body.String())
+			}
+		})
+	}
+}

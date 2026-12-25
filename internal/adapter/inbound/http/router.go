@@ -289,6 +289,15 @@ func registerInternalRoutes(r *gin.Engine, cfg RouterConfig) {
 	commercialInternal.POST("/tenants/:id/convert", tm, idem, h.Convert) // RP-3
 	commercialInternal.GET("/tenants/:id/realm", tm, h.GetRealm)         // RP-11
 
+	// ── Token-issuer route (ADR-0010) ────────────────────────────────────
+	// RP-19 is not tenant-scoped: the issuer asks which tenant owns a realm.
+	// It is the only route token-issuer-system may call. While the issuer
+	// still sends iam-system, the mesh is what limits it to this route
+	// (authorizationpolicy.yaml).
+	issuerInternal := r.Group("/api/v1/internal", append(protected, RequireSystemOrTokenIssuer())...)
+
+	issuerInternal.GET("/realms/:realm/tenant", h.ResolveRealmTenant) // RP-19
+
 	billingOnlyInternal := r.Group("/api/v1/internal", append(protected, RequireCommercialSystem())...)
 
 	billingOnlyInternal.POST("/tenants/:id/revert-conversion", tm, idem, h.RevertConversion) // RP-4

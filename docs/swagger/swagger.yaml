@@ -386,6 +386,13 @@ definitions:
       tenant_id:
         type: string
     type: object
+  service.RealmTenantResult:
+    properties:
+      realm:
+        type: string
+      tenant_id:
+        type: string
+    type: object
   service.RevertConversionResult:
     properties:
       realm:
@@ -444,6 +451,47 @@ paths:
       summary: RP-13 — Whole-estate IdP region-portability audit (operator-only)
       tags:
       - IdP
+  /realms/{realm}/tenant:
+    get:
+      description: 'Returns the tenant that owns the dedicated Keycloak realm, echoing
+        the realm name asked for. Caller: the platform token issuer (ADR-0010), which
+        learns only the realm from a paid tenant''s token. It sends iam-system, or
+        token-issuer-system once Org & Membership defines that principal; both are
+        accepted. Not tenant-scoped: x-tenant-id is required but ignored (the issuer
+        sends the all-zero UUID). The shared trial realm, an unknown name and a realm
+        that is provisioning, exported or deleted are all 404. Read-only; no side
+        effects.'
+      parameters:
+      - description: Dedicated realm name
+        in: path
+        name: realm
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/service.RealmTenantResult'
+        "403":
+          description: INSUFFICIENT_ROLE (caller is neither iam-system nor token-issuer-system)
+          schema:
+            $ref: '#/definitions/http.ProblemResponse'
+        "404":
+          description: TENANT_REALM_NOT_FOUND
+          schema:
+            $ref: '#/definitions/http.ProblemResponse'
+        "503":
+          description: DB_UNAVAILABLE or REQUEST_TIMEOUT
+          schema:
+            $ref: '#/definitions/http.ProblemResponse'
+      security:
+      - SystemRole: []
+      - TenantID: []
+      summary: RP-19 — Resolve a dedicated realm to its tenant
+      tags:
+      - Lifecycle
   /tenants/{id}/convert:
     post:
       consumes:
@@ -1271,7 +1319,8 @@ securityDefinitions:
     type: apiKey
   SystemRole:
     description: Must contain "iam-system" (RP-3 and RP-11 also accept "commercial-system",
-      CD-19). Injected by the API gateway / mesh; never set by callers directly.
+      CD-19; RP-19 also accepts "token-issuer-system"). Injected by the API gateway
+      / mesh; never set by callers directly.
     in: header
     name: x-tenant-roles
     type: apiKey

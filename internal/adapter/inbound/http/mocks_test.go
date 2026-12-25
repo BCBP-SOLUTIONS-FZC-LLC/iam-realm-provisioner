@@ -208,6 +208,15 @@ func (m *fakeTenantRealmRepository) ListSuspendedPastRetention(ctx context.Conte
 	}
 	return out, nil
 }
+func (m *fakeTenantRealmRepository) FindByDedicatedRealmName(ctx context.Context, realmName string) (*domain.TenantRealm, error) {
+	for _, r := range m.rows {
+		if r.RealmName == realmName && r.Strategy == domain.RealmStrategyDedicated && r.DeletedAt == nil {
+			return r, nil
+		}
+	}
+	return nil, domain.NewError(domain.ErrTenantRealmNotFound, "not found")
+}
+
 func (m *fakeTenantRealmRepository) IsTombstoned(ctx context.Context, tenantID uuid.UUID) (bool, error) {
 	r, ok := m.rows[tenantID]
 	return ok && r.DeletedAt != nil, nil

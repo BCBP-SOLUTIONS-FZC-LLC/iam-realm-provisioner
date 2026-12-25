@@ -2,7 +2,7 @@
 
 Narrative counterpart: [`ARCHITECTURE.md`](../ARCHITECTURE.md) (layer model, composition root, ports, degradation matrix, invariants — structured to match `iam-org-membership/ARCHITECTURE.md`).
 
-Refines LLD §3, §6, §6.2. Clean Architecture / Ports-and-Adapters — dependencies point inward; `core/domain` imports nothing internal. `cmd/server/main.go` (HTTP API + 3 SQS consumers + outbox runner) and `cmd/reconciler/main.go` (CronJob dispatcher, `--job=<name>`) are the two composition roots; both ship from one Docker image (see Dockerfile).
+Refines LLD §3, §6, §6.2. Clean Architecture / Ports-and-Adapters — dependencies point inward; `core/domain` imports nothing internal. `cmd/server/main.go` (HTTP API + 4 SQS consumers + outbox runner) and `cmd/reconciler/main.go` (CronJob dispatcher, `--job=<name>`) are composition roots, with `cmd/migrate/main.go` the third; all ship from one Docker image (see Dockerfile).
 
 ## Package Layout
 
@@ -16,6 +16,7 @@ iam-realm-provisioner/
 │   │   ├── inbound_schema.go           # consumedValidator — eventschema.ConsumedByConsumer → sqspipeline.Validator
 │   │   ├── audit_delivery.go           # platform-audit wiring: AUDIT_* config, Enqueuer, outbox Runner (sysPool), legacy-metric Observer
 │   │   ├── platform_realm.go           # startPlatformRealmEnsure — background retry loop ensuring the operator KC realm (CD-52 item 2, LLD §12.3); skipped when PLATFORM_REALM_NAME unset; converges platform_operator + pci_owner_reviewer roles
+│   │   ├── auditadmin.go               # `audit-admin` operator subcommand for parked / waiting audit entries
 │   │   ├── shared_realm.go             # startSharedRealmEnsure — background retry loop ensuring the shared trial realm (LLD §12.2); started unconditionally from main.go
 │   │   └── exporters.go                # runBusinessExporters — goroutines refreshing the §11.2 DB-state gauges + rls_violations_total
 │   ├── migrate/
@@ -24,7 +25,7 @@ iam-realm-provisioner/
 │       ├── main.go                     # CronJob dispatcher, --job=<name>, shared jctx.Context construction, Pushgateway push
 │       ├── identity.go                 # resolveAppEnv / isDevEnv / loggerEnv (same as cmd/server)
 │       ├── noop_publisher.go           # no-op EventPublisher for a dry-run/local invocation
-│       └── jobs/                       # RP-C1..RP-C4 + orphaned-signup-reap + realm-converge + 3 prune jobs (9 total)
+│       └── jobs/                       # RP-C1..RP-C4 + orphaned-signup-reap + realm-converge + 3 prune jobs (10 total)
 │           ├── context.go              # jobs.Context dependency bag, jobs.Result, jobs.Func signature
 │           ├── trial_expiry.go         # RP-C1
 │           ├── trial_hard_delete.go    # RP-C2 — uses NewGDPRScrubFn to atomically delete keycloak_idp_configs, keycloak_idp_config_validations, realm_config_reconciliations, provisioning_operations (not pending_audit_entries, LLD v1.41)
@@ -35,11 +36,13 @@ iam-realm-provisioner/
 │           ├── processed_events_prune.go # operational — processed_events retention
 │           ├── ledger_prune.go         # operational — provisioning_operations + rls_violation_log retention
 │           ├── gdpr.go                 # — GDPR PII scrub shared by RP-C2 and RP-C3 (NewGDPRScrubFn)
+│           ├── orphaned_signup_reap.go / mfa_role_backfill.go / automation_teardown.go
 │           └── tx_helper.go            # runInTxWithSysPool for BYPASSRLS raw-SQL sweeps
 ├── internal/
 │   ├── core/
 │   │   ├── domain/                     # entities, value objects, DomainError; NO external deps beyond google/uuid
 │   │   │   ├── enums.go                # RealmStrategy, RealmStatus, IdpProtocol, ValidationOutcome, SuspensionSource, ReactivationSource, ProcessedEventsConsumer, OpStatus
+│   │   │   ├── roles.go / mfa_roles.go  # realm role names, MFA-requiring role set
 │   │   │   ├── tenant_realm.go         # TenantRealm entity (tenant_realms row)
 │   │   │   ├── idp_config.go           # IdpConfig, IdpConfigValidation
 │   │   │   ├── idp_validation.go       # §11.6 CheckOutcome/check-ID constants
@@ -47,7 +50,7 @@ iam-realm-provisioner/
 │   │   │   ├── audit_entry.go          # AuditEntry — the AL-5 TenantIdpConfigChanged / TermsAccepted direct-write entry
 │   │   │   ├── terms.go                # TermsAcceptance (RP-1/RP-2 terms_acceptance) + legal.terms.accepted AL-5 entry + deterministic key (LLD v1.41)
 │   │   │   ├── errors.go               # ErrorCode taxonomy (§17) + Error{Code,Message,Details}, Status() -> HTTP code
-│   │   │   └── event.go                # Source="iam-realm-provisioner", SystemActorID, the 9 produced + 6 consumed event-type constants, Event{} struct, every payload struct (§25)
+│   │   │   └── event.go                # Source="iam-realm-provisioner", SystemActorID, the 9 produced + 7 consumed event-type constants, Event{} struct, every payload struct (§25)
 │   │   ├── port/                       # interfaces required by the core
 │   │   │   ├── keycloak_admin.go       # KeycloakAdmin — RP-INV-1's sole seam, 32 methods, incl. service-account
 │   │   │   │                          #   client mint (CreateServiceAccountClient -> sub, created bool, err —
@@ -55,6 +58,8 @@ iam-realm-provisioner/
 │   │   │   │                          #   DeleteServiceAccountClientIfExists (idempotent, mirrors DeleteRealmIfExists),
 						#   EnsurePlatformRealm (CD-52 item 2, §12.3 — operator realm bootstrap: platform_operator + pci_owner_reviewer roles)
 │   │   │   ├── repositories.go         # TenantRealmRepository, IdpConfigRepository, IdpValidationRepository, ReconciliationRepository, IdempotencyStore, Inbox, InboxPruner, RetentionPruner
+│   │   │   ├── catalog_client.go       # CatalogClient — CAT-I3 GetRole (ADR-0009)
+│   │   │   ├── workspace_resolver.go   # WorkspaceResolver — O&M PUB-1 (RP-D27)
 │   │   │   ├── pending_audit_entry_repository.go # PendingAuditEntryRepository — enqueue-only AL-5 hand-off (Enqueue, EnqueueOnce)
 │   │   │   ├── token_service_client.go # TokenServiceClient — TS-1/TS-3/TS-4 (§2.5)
 │   │   │   ├── subscription_status_reader.go # SubscriptionLapseReader — RP-C3 suspend-phase trigger, backed by O&M's I-16
@@ -71,7 +76,7 @@ iam-realm-provisioner/
 │   │       │                          #   shared RP-1/2/3/4 mint helper (§2.5) — Convert also retires the tenant's old
 │   │       │                          #   shared-realm client on success; RevertConversion re-mints one back into the
 │   │       │                          #   shared realm since DeleteRealmIfExists just took the dedicated one down
-│   │       ├── lifecycle_service.go    # RP-10/11/12/14/15/16 (Reactivate, GetRealm, ExpireTrial, Suspend, DeleteUser, RevokeSessions)
+│   │       ├── lifecycle_service.go    # RP-10/11/12/14/15/16/19 (Reactivate, GetRealm, ExpireTrial, Suspend, DeleteUser, RevokeSessions, ResolveRealmTenant)
 │   │       ├── idp_service.go          # RP-6/7/13 (ConfigureIdp, RemoveIdp, PortabilityAudit)
 │   │       ├── idp_validator.go        # §11.6 Region-Agnostic IdP Configuration Checklist (ValidateIdpConfig)
 │   │       ├── realm_config_service.go # RP-8 (ApplyRealmConfig, RP-INV-6 local-intent-first)
@@ -80,13 +85,13 @@ iam-realm-provisioner/
 │   └── adapter/
 │       ├── inbound/
 │       │   ├── http/                   # Gin handlers — router.go is the single source of truth for the route table
-│       │   │   ├── router.go           # NewRouter: infra routes, docs routes, /api/v1/internal/* (RP-1..RP-17)
+│       │   │   ├── router.go           # NewRouter: infra routes, docs routes, /api/v1/internal/* (RP-1..RP-17, RP-19)
 │       │   │   ├── handlers.go / lifecycle_handler.go / idp_handler.go / internal_handler.go
-│       │   │   ├── middleware.go       # GUCBridgeMiddleware, RequireIdempotencyKey, RequireSystemRole, RequireSystemOrCommercial, RequireCommercialSystem, RequireOperatorRole, RequireTenantMatch, RequireJSONContentType
+│       │   │   ├── middleware.go       # GUCBridgeMiddleware, RequireIdempotencyKey, RequireSystemRole, RequireSystemOrCommercial, RequireSystemOrTokenIssuer, RequireCommercialSystem, RequireOperatorRole, RequireTenantMatch, RequireJSONContentType
 │       │   │   ├── errors.go           # domain.Error -> gincommon.ErrorResponse mapping
 │       │   │   ├── asyncapi.go         # interactive dashboard + raw-YAML serving for the embedded api/asyncapi.yaml, at /asyncapi, /asyncapi.yaml
-│       │   │   └── swagger_theme.go / swagger_initializer.go  # custom-themed assets for GET /swagger/*any (swag-generated OpenAPI 2.0 UI, all 17 RP-1..RP-17 handlers)
-│       │   ├── consumer/               # 3 SQS handlers: membership-realm-q, tenant-realm-q, billing-realm-q (dedup via port.Inbox)
+│       │   │   └── swagger_theme.go / swagger_initializer.go  # custom-themed assets for GET /swagger/*any (swag-generated OpenAPI 2.0 UI, all 18 handlers, RP-1..RP-17 and RP-19)
+│       │   ├── consumer/               # 4 SQS handlers: membership-realm-q, tenant-realm-q, billing-realm-q, catalog-realm-q (dedup via port.Inbox)
 │       │   └── sqspipeline/            # builds the consumers from platform-events: EnvForQueue (eventcfg.LoadSQS), NewConsumer (GlueDecodeCodec + WithDLQForwarding), RequireDLQ, Handler (DLQ route → span → schema validation)
 │       └── outbound/
 │           ├── postgres/               # repository impls + migrations/000000_initial_schema.{up,down}.sql + gauge_repository.go (§11.2 exporters) + inbox_repository.go (platform-events inbox.Store) + migrate.go (MigrateSchema, AdoptAuditOutbox — platform-audit AdoptAsBuilt + ApplySchema) + idempotency_repository.go (lease reclaim, detached Complete/Fail) + retention_repository.go (ledger-prune) + pending_audit_entry_repository.go (AL-5 enqueue over platform-audit's auditoutbox.Enqueuer)
@@ -94,13 +99,14 @@ iam-realm-provisioner/
 │           ├── eventbus/               # outbox publisher, Glue/Noop/Validating codecs
 │           ├── openbao/                # OpenBao KV v2 + Kubernetes-auth client
 │           ├── orgmembership/          # HTTP client for O&M's I-8 residual-MFA check + I-16 subscription-lapse poll (RP-C3, port.SubscriptionLapseReader)
+│           ├── catalog/                # CAT-I3 client with 60 s TTL cache (ADR-0009)
 │           ├── tokenservice/           # HTTP client for Token Service's TS-1/TS-3/TS-4 credential-lifecycle API (§2.5, port.TokenServiceClient)
 │           ├── s3/                     # realm-export object store
 │           ├── httpx/                  # cross-cutting leaf: the one HTTP transport every outbound adapter builds on, injecting W3C traceparent (§11.3)
 │           └── metrics/                # cross-cutting Prometheus counters/histograms/gauges (iam_realm_provisioner_*) — the "observability" component
-├── internal/eventschema/               # embedded JSON Schema draft-07: 9 produced (ByEventType, Glue-registered) + 6 consumed (ConsumedByConsumer); asyncapi_drift_test.go cross-checks against api/asyncapi.yaml
+├── internal/eventschema/               # embedded JSON Schema draft-07: 9 produced (ByEventType, Glue-registered) + 7 consumed (ConsumedByConsumer); asyncapi_drift_test.go cross-checks against api/asyncapi.yaml
 ├── api/
-│   ├── asyncapi.yaml                   # design-time source of truth for the event contract (9 produced + 6 consumed)
+│   ├── asyncapi.yaml                   # design-time source of truth for the event contract (9 produced + 7 consumed)
 │   └── embed.go                        # //go:embed asyncapi.yaml
 ├── cmd/server/swagger_info.go           # swag global API metadata (@title/@BasePath/@securityDefinitions/@tag) — `make swag`'s -g entry point
 ├── docs/swagger/                        # generated by `make swag` (docs.go, swagger.json, swagger.yaml) — checked in, blank-imported by cmd/server/main.go to self-register at init
@@ -113,12 +119,12 @@ iam-realm-provisioner/
 │   └── monitoring/                     # PrometheusRule alerts (app-alerts.yml, schema-registry-alerts.yml, platform-audit-rules.yml — platform-audit's vendored rules), SLO burn-rate rules, prometheus-adapter rule
 ├── .github/
 │   ├── workflows/                      # ci.yml, validate-test.yml, validate-quality.yml, changelog-check.yml,
-│   │                                    # release.yml, freeze-watchdog.yml, schema-registry.yml, schema-prune.yml, schema-health-quarterly.yml (9 total)
+│   │                                    # release.yml, freeze-watchdog.yml, schema-registry.yml, schema-prune.yml, schema-health-quarterly.yml, validate-dependencies.yml (10 total)
 │   └── scripts/                        # arch-lint.sh, coverage-gate.sh, check-metric-naming.sh, metricslint.sh, metrics-inventory.py,
 │                                        # metrics-registry-lint.sh, smoke-tests.sh, release/schema-gov helper scripts
 ├── .githooks/pre-commit                # tidy + fmt-check + vet + lint; installed via `make setup`/`make install-hooks`
 ├── test/{unit,postgres,integration,e2e,load,dbseed}/
-├── docs/lld/                           # LLD v1.61 (names frozen at v1.0)
+├── docs/lld/                           # LLD v1.69 (names frozen at v1.0)
 ├── docs/observability/                 # Observability Standard README, generated metric-registry.md, migration.md, runbooks.md (one entry per alert)
 ├── docs/runbook.md                     # operator procedures for the headline incident scenarios (§24)
 ├── docs/runbook-schema-registry.md     # schema-governance operator runbook (shared iam-tenant-events registry)
@@ -129,7 +135,7 @@ iam-realm-provisioner/
     # split (docker-compose.pro.yml, retired) is no longer needed
 ```
 
-**`internal/eventschema/` is the local half of schema governance** — `internal/eventschema/asyncapi_drift_test.go` is a fast, no-AWS CI check: it asserts `api/asyncapi.yaml`'s `iamTenantEvents` channel message list and `eventschema.ByEventType`'s map keys name exactly the same 9 events. (The 6 consumed schemas beside them are extracted too — `schema-gov extract --check` must report all 15 in sync — but only enforced at consume time, never registered.) The live-registry half is `platform-schemagov` (`schema-gov` CLI, Docker image, zero Go-code presence): `.github/workflows/schema-registry.yml` validates/diffs/registers this service's 9 schemas against the shared `iam-tenant-events` Glue registry (O&M's `TenantCreated`/`TrialStarted` share the registry but are never touched — no exclusion flag exists upstream, so `schema-prune.yml` hard-blocks `--execute` while either name is present), `schema-prune.yml` and `schema-health-quarterly.yml` cover pruning and quarterly lint. `make schema-*` runs the same checks locally. See `docs/runbook-schema-registry.md`. `api/asyncapi.yaml` now declares 7 servers: the SNS topic + 3 inbound SQS queues + 3 downstream Commercial consumer queue references (`sqsTenantBilling`, `sqsTenantEntitlements`, `sqsTenantUsage`) added for cross-team visibility (CD-26). The 4 channels are unchanged — the downstream queues are documentation only in the server block.
+**`internal/eventschema/` is the local half of schema governance** — `internal/eventschema/asyncapi_drift_test.go` is a fast, no-AWS CI check: it asserts `api/asyncapi.yaml`'s `iamTenantEvents` channel message list and `eventschema.ByEventType`'s map keys name exactly the same 9 events. (The 7 consumed schemas beside them are extracted too — `schema-gov extract --check` must report all 16 in sync — but only enforced at consume time, never registered.) The live-registry half is `platform-schemagov` (`schema-gov` CLI, Docker image, zero Go-code presence): `.github/workflows/schema-registry.yml` validates/diffs/registers this service's 9 schemas against the shared `iam-tenant-events` Glue registry (O&M's `TenantCreated`/`TrialStarted` share the registry but are never touched — no exclusion flag exists upstream, so `schema-prune.yml` hard-blocks `--execute` while either name is present), `schema-prune.yml` and `schema-health-quarterly.yml` cover pruning and quarterly lint. `make schema-*` runs the same checks locally. See `docs/runbook-schema-registry.md`. `api/asyncapi.yaml` now declares 7 servers: the SNS topic + 4 inbound SQS queues + 3 downstream Commercial consumer queue references (`sqsTenantBilling`, `sqsTenantEntitlements`, `sqsTenantUsage`) added for cross-team visibility (CD-26). The 4 channels are unchanged — the downstream queues are documentation only in the server block.
 
 **DB-state exporters** (`cmd/server/exporters.go`, `runBusinessExporters`) poll `pgadapter.GaugeRepository` on the BYPASSRLS `sysPool` every 5 minutes: three gauges (`realm_active_gauge`, `realm_config_pending_gauge`, `template_drift`) plus one monotonic counter (`rls_violations_total`, `Add`ed not `Set`) scraped from `rls_violation_log` — backing the two RLS-6 alerts (`IAMRealmProvisionerRLSCrossTenantAccess` critical, `RLSMissingGUC` warning). The counter's exporter needs a Terraform-side `GRANT SELECT ON rls_violation_log TO realm_provisioner_migrator` this repo cannot itself provide — see `.claude/operations.md` §20.
 
@@ -139,15 +145,15 @@ iam-realm-provisioner/
 
 ```go
 require (
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2  v2.7.0
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2     v2.3.0
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2   v2.0.2
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit         v0.1.2
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2  v2.13.1
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2     v2.7.0
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2   v2.2.1
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit         v0.1.4
     github.com/Nerzal/gocloak/v15                         v15.1.0
 )
 ```
 
-Module: `github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner`, Go 1.27.4.
+Module: `github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner`, Go 1.27.5.
 
 **Not a dependency of any other IAM service:** `Nerzal/gocloak` — RP-INV-1 requires this to be the *only* package in the entire platform holding a Keycloak admin credential. `.github/scripts/arch-lint.sh` greps every `*.go` file outside `internal/adapter/outbound/keycloak/` for a `Nerzal/gocloak` import and fails CI if found.
 
@@ -157,7 +163,7 @@ Module: `github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner`, Go 1.27.4.
 
 ### `platform-audit` integration
 
-Outbox mode (`pkg/auditoutbox`), the IAM pilot adopter of platform-audit (v0.1.0, now v0.1.2) (its `docs/guides/iam-adopters.md` §5.1). `pending_audit_entries` is created in its as-built shape by `000000_initial_schema`; `pgadapter.MigrateSchema` then runs `AdoptAuditOutbox` — `auditoutbox.AdoptAsBuilt(…, AsBuiltRealmProvisioner, …)` on a one-connection pool over the migration DSN (the migrator role: table owner, BYPASSRLS), then `auditoutbox.ApplySchema` (library version tracked in `platform_audit_schema_migrations`). This is release N, the expand: the compatibility trigger `platform_audit_compat` stays, and `ApplySchema` holds at version 1, until a later release runs `auditoutbox.FinishAdoption` (the contract). Rolling back after `FinishAdoption` needs `auditoutbox.ReinstallCompat` first.
+Outbox mode (`pkg/auditoutbox`), the IAM pilot adopter of platform-audit (v0.1.0, now v0.1.4) (its `docs/guides/iam-adopters.md` §5.1). `pending_audit_entries` is created in its as-built shape by `000000_initial_schema`; `pgadapter.MigrateSchema` then runs `AdoptAuditOutbox` — `auditoutbox.AdoptAsBuilt(…, AsBuiltRealmProvisioner, …)` on a one-connection pool over the migration DSN (the migrator role: table owner, BYPASSRLS), then `auditoutbox.ApplySchema` (library version tracked in `platform_audit_schema_migrations`). This is release N, the expand: the compatibility trigger `platform_audit_compat` stays, and `ApplySchema` holds at version 1, until a later release runs `auditoutbox.FinishAdoption` (the contract). Rolling back after `FinishAdoption` needs `auditoutbox.ReinstallCompat` first.
 
 `cmd/server/audit_delivery.go` builds everything once in `main`: `config.FromLookup` over the `AUDIT_*` env (`AUDIT_SOURCE_SERVICE` defaulted to and checked against `iam-realm-provisioner`), `audit.InitMetrics` on gincommon's registerer and identity, `auditoutbox.CheckEnqueueAccess` on the app pool (fatal: `Enqueue` swallows SQLSTATE 42501, so a missing grant would otherwise drop every entry), one `Enqueuer` (handed to `pgadapter.NewPendingAuditEntryRepository`) and one `Runner` on the BYPASSRLS `sysPool` (its catalog check of cross-tenant access is fatal too). Audit delivery is monitored through `platform_audit_*` only (the legacy `audit_entry_*` metrics were retired in release N+1). `Runner.Alive()` backs `/healthz`, never `/readyz`; `Runner.Stop` runs alongside `outboxRunner.Stop` at shutdown. The library's own alert, recording and SLO rules render from `deploy/helm/files/platform-audit.rules.yml` (`templates/prometheusrule-platform-audit.yaml`; raw twin `deploy/monitoring/platform-audit-rules.yml`).
 
@@ -172,7 +178,7 @@ Outbox mode (`pkg/auditoutbox`), the IAM pilot adopter of platform-audit (v0.1.0
 
 ### `platform-events` integration
 
-Single-topic publisher (not a `RoutingPublisher` like some siblings) — one SNS topic (`iam-tenant-events`, `SNS_TOPIC_TENANT_ARN`) carries all 9 produced events. Three separate inbound SQS queues (`membership-realm-q`, `tenant-realm-q`, `billing-realm-q`), each with its own consumer in `internal/adapter/inbound/consumer/`, each with a `-dlq` sibling (`maxReceiveCount=5`). `GLUE_REGISTRY_TENANT_NAME` set → `ValidatingCodec` wraps the Glue wire-format codec (18-byte header + JSON); unset → `NoopCodec` (plain JSON, local dev).
+Single-topic publisher (not a `RoutingPublisher` like some siblings) — one SNS topic (`iam-tenant-events`, `SNS_TOPIC_TENANT_ARN`) carries all 9 produced events. Four separate inbound SQS queues (the fourth, `catalog-realm-q`, is optional) (`membership-realm-q`, `tenant-realm-q`, `billing-realm-q`), each with its own consumer in `internal/adapter/inbound/consumer/`, each with a `-dlq` sibling (`maxReceiveCount=5`). `GLUE_REGISTRY_TENANT_NAME` set → `ValidatingCodec` wraps the Glue wire-format codec (18-byte header + JSON); unset → `NoopCodec` (plain JSON, local dev).
 
 ## Dependency Rules (`.go-arch-lint.yml`, enforced in CI via `go-arch-lint` + custom greps)
 

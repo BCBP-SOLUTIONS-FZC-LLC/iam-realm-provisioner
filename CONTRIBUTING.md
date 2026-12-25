@@ -52,7 +52,7 @@ internal/
   core/service/      ← Use cases: ProvisioningService, LifecycleService, IdpService, MfaService, RealmConfigService;
                        compensation.go (detached context for compensating teardown)
   adapter/inbound/
-    http/            ← Gin handlers for RP-1..RP-17, DTOs, middleware (incl. RequireTenantMatch)
+    http/            ← Gin handlers for RP-1..RP-17 and RP-19, DTOs, middleware (incl. RequireTenantMatch)
     consumer/        ← 3 SQS consumers (membership-realm-q, tenant-realm-q, billing-realm-q)
     sqspipeline/     ← Builds the consumers from platform-events: per-queue config, DLQ forwarding, schema validation
   adapter/outbound/

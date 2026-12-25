@@ -126,6 +126,7 @@ help:
 	@echo "  make helm-check       - helm lint + template (4 value combos) + kubeconform + CD-19 access matrix (mirrors validate-helm.yml)"
 	@echo "  make ci               - tidy + fmt-check + vet + lint + arch-lint + metrics-registry-lint + metric-naming-lint + metrics-lint + test-ci + build"
 	@echo "  make docker-up        - start Postgres + Floci + Floci UI + Keycloak + OpenBao"
+	@echo "  make docker-up-real   - docker-up + real O&M, Catalog, Token Service and Audit Log images"
 	@echo "  make docker-down      - stop local containers"
 	@echo "  make migrate-up       - apply pending domain migrations against MIGRATION_DATABASE_URL"
 	@echo "  make migrate-down     - roll back one domain migration"
@@ -135,7 +136,7 @@ help:
 	@echo "  make trivy            - build the image and Trivy-scan it like CI (CRITICAL/HIGH/UNKNOWN, fixed only); run by .githooks/pre-push"
 	@echo "  make clean            - remove build artefacts"
 	@echo ""
-	@echo "Schema governance (platform-schemagov 0.4, shared iam-tenant-events registry):"
+	@echo "Schema governance (platform-schemagov 0.5, shared iam-tenant-events registry):"
 	@echo "  make schema-pull      - pull the platform-schemagov Docker image"
 	@echo "  make extract-schemas  - derive internal/eventschema/*.json from api/asyncapi.yaml"
 	@echo "  make schema-validate  - validate AsyncAPI + event schemas — 8 passes (no AWS required)"
@@ -407,10 +408,16 @@ docker-up:
 	@echo "Starting local PostgreSQL + Floci + Floci UI + Keycloak + OpenBao..."
 	docker compose up -d postgres floci floci-ui keycloak openbao
 
+.PHONY: docker-up-real
+docker-up-real:
+	@echo "Starting the local stack + the real peer service images..."
+	docker compose --profile real up -d postgres floci floci-ui keycloak openbao \
+	  org-membership catalog-admin token-service audit-log
+
 .PHONY: docker-down
 docker-down:
 	@echo "Stopping local containers..."
-	docker compose down
+	docker compose --profile real down
 
 # -----------------------------
 # SCHEMA GOVERNANCE
@@ -420,7 +427,7 @@ docker-down:
 # with iam-org-membership (O&M), which registers two more schema names there
 # (TenantCreated, TrialStarted) that this service does not own and must
 # never register, diff, verify, or prune (§7.3.1, RP-D5).
-SCHEMA_GOV_IMAGE ?= ghcr.io/bcbp-solutions-fzc-llc/platform-schemagov:0.4
+SCHEMA_GOV_IMAGE ?= ghcr.io/bcbp-solutions-fzc-llc/platform-schemagov:0.5
 
 # schema-pull: pull the platform-schemagov Docker image. --platform=linux/amd64
 # is required — the image ships amd64-only (no arm64/v8 manifest), so a bare

@@ -260,7 +260,7 @@ Set in `deploy/helm/values.yaml` (per environment) or
 | Variable | Purpose | Notes |
 |---|---|---|
 | `GLUE_REGISTRY_TENANT_NAME` | Glue registry name | `iam-tenant-events` in every environment that shares it with O&M, and by default in local dev too (Floci provisions it for free) — see "Local development" above. Leave empty to force `NoopCodec` |
-| `SCHEMA_GOV_IMAGE` | `platform-schemagov` Docker image tag used by `make schema-*` and `.github/workflows/schema-*.yml` | Currently `ghcr.io/bcbp-solutions-fzc-llc/platform-schemagov:0.4` |
+| `SCHEMA_GOV_IMAGE` | `platform-schemagov` Docker image tag used by `make schema-*` and `.github/workflows/schema-*.yml` | Currently `ghcr.io/bcbp-solutions-fzc-llc/platform-schemagov:0.5` |
 | `PROMETHEUS_URL` | Event-usage data source for the usage-check/enforce-lifecycle CI steps | Deliberately unset — this service is pre-production with no live Prometheus, and its 9 events are frozen at LLD v1.0; auto-deprecating a never-fired-in-pre-production event would be wrong. Leaving it unset runs usage-check with `--source disabled`, which makes lifecycle enforcement a deliberate no-op, not a deleted capability |
 | `AWS_REGION` | Primary region | `ap-south-1` |
 

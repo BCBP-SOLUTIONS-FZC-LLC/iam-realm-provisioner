@@ -59,6 +59,32 @@ func (r *TenantRealmRepository) FindByTenantID(ctx context.Context, tenantID uui
 	return out, nil
 }
 
+// FindByDedicatedRealmName implements port.DedicatedRealmDirectory (RP-19).
+// uq_tenant_realms_dedicated_name allows at most one non-deleted dedicated
+// row per name. BYPASSRLS pool only.
+func (r *TenantRealmRepository) FindByDedicatedRealmName(ctx context.Context, realmName string) (*domain.TenantRealm, error) {
+	var out *domain.TenantRealm
+	err := withPool(ctx, r.pool, func(tx pgcommon.Tx) error {
+		row := tx.QueryRow(ctx, `
+			SELECT `+tenantRealmColumns+` FROM tenant_realms
+			WHERE realm_name = $1 AND strategy = 'dedicated' AND deleted_at IS NULL
+			  AND status IN ('active', 'disabled', 'suspended')`, realmName)
+		found, scanErr := scanTenantRealm(row)
+		if scanErr != nil {
+			if errors.Is(scanErr, pgcommon.ErrNoRows) {
+				return domain.NewError(domain.ErrTenantRealmNotFound, "no dedicated realm with this name")
+			}
+			return scanErr
+		}
+		out = found
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // IsTombstoned reports whether tenantID has a soft-deleted tenant_realms row
 // (the §15.2 tombstone that survives trial-hard-delete, orphaned-signup-reap
 // and offboarding with only tenant_id kept for the audit FK).

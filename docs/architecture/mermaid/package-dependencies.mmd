@@ -12,9 +12,11 @@ graph LR
     keycloak(["adapter/outbound/keycloak\n(own component — RP-INV-1 sole gocloak import,\nCI-grepped by .github/scripts/arch-lint.sh)"])
     postgres(["adapter/outbound/postgres\n(own component — TxFromContext for eventbus)"])
     adapters_outbound(["adapters_outbound:\nadapter/outbound/eventbus\nadapter/outbound/openbao\nadapter/outbound/orgmembership\nadapter/outbound/s3\nadapter/outbound/tokenservice"])
+    catalog(["adapter/outbound/catalog\n(own component — may not depend on postgres)"])
+    sqspipeline(["adapter/inbound/sqspipeline\n(own component)"])
     adapters_inbound(["adapters_inbound:\nadapter/inbound/http\nadapter/inbound/consumer"])
     reconciler_jobs(["cmd/reconciler/jobs\n(own component)"])
-    cmd(["cmd:\ncmd/server\ncmd/reconciler"])
+    cmd(["cmd:\ncmd/server\ncmd/reconciler\ncmd/migrate"])
 
     %% deps.port
     port -->|mayDependOn| domain
@@ -26,7 +28,7 @@ graph LR
     service -->|mayDependOn| observability
 
     %% deps.observability
-    observability -->|mayDependOn| domain
+    %% (no internal dependencies)
 
     %% deps.keycloak
     keycloak -->|mayDependOn| domain

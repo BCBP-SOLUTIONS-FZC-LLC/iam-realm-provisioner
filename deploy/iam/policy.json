@@ -21,7 +21,8 @@
       "Resource": [
         "${membership_realm_queue_arn}",
         "${tenant_realm_queue_arn}",
-        "${billing_realm_queue_arn}"
+        "${billing_realm_queue_arn}",
+        "${catalog_realm_queue_arn}"
       ]
     },
     {
@@ -34,7 +35,8 @@
       "Resource": [
         "${membership_realm_dlq_arn}",
         "${tenant_realm_dlq_arn}",
-        "${billing_realm_dlq_arn}"
+        "${billing_realm_dlq_arn}",
+        "${catalog_realm_dlq_arn}"
       ]
     },
     {

@@ -62,6 +62,16 @@ type TenantRealmRepository interface {
 	IsTombstoned(ctx context.Context, tenantID uuid.UUID) (bool, error)
 }
 
+// DedicatedRealmDirectory answers which tenant owns a dedicated realm (RP-19).
+// The caller has no tenant context yet, so implementations must use the
+// BYPASSRLS pool.
+type DedicatedRealmDirectory interface {
+	// FindByDedicatedRealmName returns the live dedicated realm (status
+	// active, disabled or suspended) named realmName, or
+	// ErrTenantRealmNotFound. The shared trial realm never matches.
+	FindByDedicatedRealmName(ctx context.Context, realmName string) (*domain.TenantRealm, error)
+}
+
 // IdpConfigRepository persists `keycloak_idp_configs` (§4.3).
 type IdpConfigRepository interface {
 	FindByAlias(ctx context.Context, tenantID uuid.UUID, alias string) (*domain.IdpConfig, error)
