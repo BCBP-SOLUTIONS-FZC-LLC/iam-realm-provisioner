@@ -6,7 +6,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// Handlers is the full RP-1..RP-17 handler surface router.go binds to
+// Handlers is the full RP-1..RP-23 handler surface router.go binds to
 // routes. Phase 0/1 wires StubHandlers (returns 501 for every endpoint so
 // the service boots and passes health checks before the provisioning
 // services land); Phase 3/4 replace it with the real InternalHandler.
@@ -28,6 +28,13 @@ type Handlers interface {
 	DeleteUser(c *gin.Context)                // RP-15
 	RevokeSessions(c *gin.Context)            // RP-16
 	RefreshServiceAccountKeys(c *gin.Context) // RP-17
+	// Group management (RP-18..RP-23, hand-off)
+	CreateGroup(c *gin.Context)       // RP-18
+	ListGroups(c *gin.Context)        // RP-19
+	DeleteGroup(c *gin.Context)       // RP-20
+	AddGroupMember(c *gin.Context)    // RP-21
+	RemoveGroupMember(c *gin.Context) // RP-22
+	GetGroupState(c *gin.Context)     // RP-23 (internal, called by GM-5)
 }
 
 // StubHandlers implements Handlers with a uniform 501 not_implemented
@@ -91,5 +98,23 @@ func (s StubHandlers) RevokeSessions(c *gin.Context) { s.notImplemented(c) }
 
 // RefreshServiceAccountKeys responds 501 (RP-17 not wired to this handler set).
 func (s StubHandlers) RefreshServiceAccountKeys(c *gin.Context) { s.notImplemented(c) }
+
+// CreateGroup responds 501 (RP-18 not wired to this handler set).
+func (s StubHandlers) CreateGroup(c *gin.Context) { s.notImplemented(c) }
+
+// ListGroups responds 501 (RP-19 not wired to this handler set).
+func (s StubHandlers) ListGroups(c *gin.Context) { s.notImplemented(c) }
+
+// DeleteGroup responds 501 (RP-20 not wired to this handler set).
+func (s StubHandlers) DeleteGroup(c *gin.Context) { s.notImplemented(c) }
+
+// AddGroupMember responds 501 (RP-21 not wired to this handler set).
+func (s StubHandlers) AddGroupMember(c *gin.Context) { s.notImplemented(c) }
+
+// RemoveGroupMember responds 501 (RP-22 not wired to this handler set).
+func (s StubHandlers) RemoveGroupMember(c *gin.Context) { s.notImplemented(c) }
+
+// GetGroupState responds 501 (RP-23 not wired to this handler set).
+func (s StubHandlers) GetGroupState(c *gin.Context) { s.notImplemented(c) }
 
 var _ Handlers = StubHandlers{}

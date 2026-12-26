@@ -362,6 +362,52 @@ CREATE TABLE public.exporter_watermarks (
 );
 
 -- ═════════════════════════════════════════════════════════════════════════
+-- keycloak_groups (RP-18..RP-23, hand-off §group-lifecycle)
+--
+-- One row per managed Keycloak group. Tracks lifecycle state (ACTIVE →
+-- DELETING → DELETED) for the deletion-protection protocol (RP-20) and
+-- member_count for the list endpoint. Groups are flat-only (Decision 3).
+-- Name uniqueness is enforced by a partial unique index that excludes
+-- DELETED rows so a name can be reused after deletion.
+-- ═════════════════════════════════════════════════════════════════════════
+CREATE TYPE group_state AS ENUM ('ACTIVE', 'DELETING', 'DELETED');
+
+CREATE TABLE public.keycloak_groups (
+    id           uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id    uuid        NOT NULL,
+    realm_name   text        NOT NULL,
+    keycloak_id  text        NOT NULL,
+    name         text        NOT NULL,
+    display_name text        NOT NULL DEFAULT '',
+    state        group_state NOT NULL DEFAULT 'ACTIVE',
+    member_count int         NOT NULL DEFAULT 0 CHECK (member_count >= 0),
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    updated_at   timestamptz NOT NULL DEFAULT now()
+);
+
+-- Name unique within realm among non-DELETED groups (flat scope, Decision 3).
+CREATE UNIQUE INDEX uq_keycloak_groups_realm_name
+    ON public.keycloak_groups (realm_name, name)
+    WHERE state != 'DELETED';
+
+-- Keycloak UUID unique per tenant among non-DELETED groups.
+CREATE UNIQUE INDEX uq_keycloak_groups_keycloak_id
+    ON public.keycloak_groups (tenant_id, keycloak_id)
+    WHERE state != 'DELETED';
+
+-- Primary lookup path: tenant + name (RP-18/19/20/21/22/23).
+CREATE INDEX idx_keycloak_groups_tenant_name
+    ON public.keycloak_groups (tenant_id, name);
+
+ALTER TABLE public.keycloak_groups ENABLE  ROW LEVEL SECURITY;
+ALTER TABLE public.keycloak_groups FORCE   ROW LEVEL SECURITY;
+REVOKE ALL ON public.keycloak_groups FROM PUBLIC;
+
+CREATE POLICY group_tenant_isolation ON public.keycloak_groups
+    USING      (rls_check_tenant(tenant_id, 'keycloak_groups'))
+    WITH CHECK (rls_check_tenant(tenant_id, 'keycloak_groups'));
+
+-- ═════════════════════════════════════════════════════════════════════════
 -- Roles & grants. Three DB roles in play (§4.5, §10.1):
 --   • realm_provisioner_app       — runtime app. Does NOT hold BYPASSRLS.
 --   • realm_provisioner_migrator  — migrations + reconciler. Holds BYPASSRLS.
@@ -396,6 +442,7 @@ BEGIN
             GRANT SELECT ON public.tenant_realms, public.keycloak_idp_configs,
                 public.keycloak_idp_config_validations, public.realm_config_reconciliations,
                 public.provisioning_operations, public.pending_audit_entries,
+                public.keycloak_groups,
                 public.rls_violation_log, public.processed_events
                 TO admin_readonly;
             EXECUTE $c$COMMENT ON ROLE admin_readonly IS
@@ -460,6 +507,7 @@ BEGIN
         GRANT SELECT, INSERT, UPDATE          ON public.realm_config_reconciliations      TO realm_provisioner_app;
         GRANT SELECT, INSERT, UPDATE          ON public.provisioning_operations           TO realm_provisioner_app;
         GRANT SELECT, INSERT                 ON public.pending_audit_entries             TO realm_provisioner_app;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON public.keycloak_groups                   TO realm_provisioner_app;
         GRANT SELECT, INSERT, DELETE          ON public.processed_events                  TO realm_provisioner_app;
 
         -- outbox_events: created by platform-events; guarded IF EXISTS

@@ -272,6 +272,16 @@ func registerInternalRoutes(r *gin.Engine, cfg RouterConfig) {
 	// Operator-only, whole-estate scan — not tenant-scoped (§5.1).
 	internal.POST("/audit/idp-region-portability", RequireOperatorRole(), h.PortabilityAudit) // RP-13
 
+	// ── Group management (RP-18..RP-23, hand-off) ──────────────────────────
+	// All group routes are tenant-scoped (tm enforces x-tenant-id = :id).
+	// Dedicated-realm requirement is enforced by GroupService, not the router.
+	internal.POST("/tenants/:id/groups", tm, h.CreateGroup)                                      // RP-18
+	internal.GET("/tenants/:id/groups", tm, h.ListGroups)                                        // RP-19
+	internal.DELETE("/tenants/:id/groups/:group_name", tm, h.DeleteGroup)                        // RP-20
+	internal.POST("/tenants/:id/groups/:group_name/members", tm, h.AddGroupMember)               // RP-21
+	internal.DELETE("/tenants/:id/groups/:group_name/members/:user_id", tm, h.RemoveGroupMember) // RP-22
+	internal.GET("/tenants/:id/groups/:group_name/state", tm, h.GetGroupState)                   // RP-23 (called by GM-5)
+
 	// ── Commercial-caller routes (CD-19) ─────────────────────────────────
 	// RP-3, RP-4, RP-11 are the explicit allow-list for commercial-system.
 	// Billing (commercial-billing ServiceAccount, billing namespace) calls:

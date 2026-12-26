@@ -58,6 +58,17 @@ var (
 	realmCatalogUnavailable       = problem.MustType("realm", "catalog-unavailable", "Catalog Unavailable", 503, "CATALOG_UNAVAILABLE")
 	// 404 Not Found — catalog role lookup (ADR-0009 Option C)
 	realmCatalogRoleNotFound = problem.MustType("realm", "catalog-role-not-found", "Catalog Role Not Found", 404, "CATALOG_ROLE_NOT_FOUND")
+	// Group management (RP-18..RP-23)
+	realmInvalidGroupName            = problem.MustType("realm", "invalid-group-name", "Invalid Group Name", 400, "INVALID_GROUP_NAME")
+	realmGroupNotFound               = problem.MustType("realm", "group-not-found", "Group Not Found", 404, "GROUP_NOT_FOUND")
+	realmUserNotInGroup              = problem.MustType("realm", "user-not-in-group", "User Not In Group", 404, "USER_NOT_IN_GROUP")
+	realmGroupAlreadyExists          = problem.MustType("realm", "group-already-exists", "Group Already Exists", 409, "GROUP_ALREADY_EXISTS")
+	realmGroupInUse                  = problem.MustType("realm", "group-in-use", "Group In Use", 409, "GROUP_IN_USE")
+	realmGroupDeleting               = problem.MustType("realm", "group-deleting", "Group Deleting", 409, "GROUP_DELETING")
+	realmGroupRequiresDedicatedRealm = problem.MustType("realm", "group-requires-dedicated-realm", "Group Requires Dedicated Realm", 409, "GROUP_REQUIRES_DEDICATED_REALM")
+	realmUserAlreadyInGroup          = problem.MustType("realm", "user-already-in-group", "User Already In Group", 409, "USER_ALREADY_IN_GROUP")
+	realmAmbiguousGroup              = problem.MustType("realm", "ambiguous-group", "Ambiguous Group", 422, "AMBIGUOUS_GROUP")
+	realmGroupMappingUnavailable     = problem.MustType("realm", "group-mapping-unavailable", "Group Mapping Unavailable", 503, "GROUP_MAPPING_UNAVAILABLE")
 )
 
 // domainCodeTypes maps each frozen §17 ErrorCode to its problem.Type.
@@ -93,6 +104,17 @@ var domainCodeTypes = map[domain.ErrorCode]problem.Type{
 	domain.ErrRequestTimeout:                 realmRequestTimeout,
 	domain.ErrCatalogUnavailable:             realmCatalogUnavailable,
 	domain.ErrCatalogRoleNotFound:            realmCatalogRoleNotFound,
+	// Group management (RP-18..RP-23)
+	domain.ErrInvalidGroupName:            realmInvalidGroupName,
+	domain.ErrGroupNotFound:               realmGroupNotFound,
+	domain.ErrUserNotInGroup:              realmUserNotInGroup,
+	domain.ErrGroupAlreadyExists:          realmGroupAlreadyExists,
+	domain.ErrGroupInUse:                  realmGroupInUse,
+	domain.ErrGroupDeleting:               realmGroupDeleting,
+	domain.ErrGroupRequiresDedicatedRealm: realmGroupRequiresDedicatedRealm,
+	domain.ErrUserAlreadyInGroup:          realmUserAlreadyInGroup,
+	domain.ErrAmbiguousGroup:              realmAmbiguousGroup,
+	domain.ErrGroupMappingUnavailable:     realmGroupMappingUnavailable,
 }
 
 // domainErrToProblem converts any error to a *problem.Error for RFC 9457

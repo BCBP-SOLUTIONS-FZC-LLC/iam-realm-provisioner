@@ -28,6 +28,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/adapter/inbound/sqspipeline"
 	catalogadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/adapter/outbound/catalog"
 	eventbusadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/adapter/outbound/eventbus"
+	groupmappingadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/adapter/outbound/groupmapping"
 	keycloakadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/adapter/outbound/keycloak"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/adapter/outbound/metrics"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-realm-provisioner/internal/adapter/outbound/openbao"
@@ -385,6 +386,19 @@ func main() {
 	realmConfigSvc := service.NewRealmConfigService(tenantRealmRepo, reconRepo, keycloakAdmin).WithLogger(log)
 
 	internalH := httpadapter.NewInternalHandler(provisioningSvc, lifecycleSvc, mfaSvc, idpSvc, realmConfigSvc)
+
+	// ── Group management (RP-18..RP-23, hand-off) ─────────────────────────
+	// GROUP_MAPPING_BASE_URL wires the GM-REF-1 reference check for RP-20
+	// deletion protection. When unset, DeleteGroup fails closed with
+	// ErrGroupMappingUnavailable (safe default — cannot delete without GM check).
+	groupRepo := pgadapter.NewGroupRepository(pool)
+	groupSvc := service.NewGroupService(tenantRealmRepo, groupRepo, keycloakAdmin, txRunner).WithLogger(log)
+	if gmURL := os.Getenv("GROUP_MAPPING_BASE_URL"); gmURL != "" {
+		groupSvc = groupSvc.WithGroupMappingClient(groupmappingadapter.New(gmURL, log))
+	} else {
+		log.Warn("GROUP_MAPPING_BASE_URL unset — RP-20 group deletion protection will fail closed (GROUP_MAPPING_UNAVAILABLE)", nil)
+	}
+	internalH = internalH.WithGroupService(groupSvc)
 
 	// ── 9. Inbound SQS consumers (§7.1) ──────────────────────────────────
 	// processed_events dedup through platform-events' inbox (port.Inbox):

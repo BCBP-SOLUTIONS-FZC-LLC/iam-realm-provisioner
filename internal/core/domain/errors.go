@@ -57,6 +57,36 @@ const (
 	// PG_LOCK_TIMEOUT) fired. A slow-query/contention signal, not an outage —
 	// retryable with the same Idempotency-Key.
 	ErrRequestTimeout ErrorCode = "request_timeout" // 503
+
+	// ── Group management (RP-18..RP-23, hand-off) ─────────────────────────
+
+	// ErrInvalidGroupName: group name fails the naming rule
+	// ^[a-z][a-z0-9_]{2,63}$ (Validation 1).
+	ErrInvalidGroupName ErrorCode = "invalid_group_name" // 400
+	// ErrGroupNotFound: no ACTIVE group with the given name exists in the realm.
+	ErrGroupNotFound ErrorCode = "group_not_found" // 404
+	// ErrUserNotInGroup: the user is not a member of the group (RP-22).
+	ErrUserNotInGroup ErrorCode = "user_not_in_group" // 404
+	// ErrGroupAlreadyExists: a group with this name already exists in the realm
+	// (RP-18, Validation 1 duplicate check).
+	ErrGroupAlreadyExists ErrorCode = "group_already_exists" // 409
+	// ErrGroupInUse: the group has active role mappings in Group Mapping and
+	// cannot be deleted (RP-20, deletion-protection protocol).
+	ErrGroupInUse ErrorCode = "group_in_use" // 409
+	// ErrGroupDeleting: the group is in the DELETING state; mapping writes
+	// are rejected (RP-23 → GM-5 write-permit protocol, hand-off §concurrency).
+	ErrGroupDeleting ErrorCode = "group_deleting" // 409
+	// ErrGroupRequiresDedicatedRealm: group management is only available for
+	// tenants with a dedicated realm (not shared/trial).
+	ErrGroupRequiresDedicatedRealm ErrorCode = "group_requires_dedicated_realm" // 409
+	// ErrUserAlreadyInGroup: the user is already a member of the group (RP-21).
+	ErrUserAlreadyInGroup ErrorCode = "user_already_in_group" // 409
+	// ErrAmbiguousGroup: multiple groups match the supplied name in nested
+	// scopes (RP-23, flat-only scope should prevent this but detected defensively).
+	ErrAmbiguousGroup ErrorCode = "ambiguous_group" // 422
+	// ErrGroupMappingUnavailable: the Group Mapping reference API (GM-REF-1)
+	// is unavailable — RP-20 aborts and fails closed (hand-off §failure).
+	ErrGroupMappingUnavailable ErrorCode = "group_mapping_unavailable" // 503
 )
 
 // ErrKeycloakUserNotFound and ErrUserEmailConflict are additive to the
@@ -101,6 +131,17 @@ var httpStatus = map[ErrorCode]int{
 	ErrRequestTimeout:                 503,
 	ErrCatalogUnavailable:             503,
 	ErrCatalogRoleNotFound:            404,
+	// Group management (RP-18..RP-23)
+	ErrInvalidGroupName:            400,
+	ErrGroupNotFound:               404,
+	ErrUserNotInGroup:              404,
+	ErrGroupAlreadyExists:          409,
+	ErrGroupInUse:                  409,
+	ErrGroupDeleting:               409,
+	ErrGroupRequiresDedicatedRealm: 409,
+	ErrUserAlreadyInGroup:          409,
+	ErrAmbiguousGroup:              422,
+	ErrGroupMappingUnavailable:     503,
 }
 
 // Error is this service's domain error type: a stable code, an HTTP status

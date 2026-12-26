@@ -185,6 +185,47 @@ type KeycloakAdmin interface {
 	// Idempotent, mirroring DeleteRealmIfExists — deleting an absent client
 	// succeeds.
 	DeleteServiceAccountClientIfExists(ctx context.Context, realmName, clientID string) error
+
+	// ── Group management (RP-18..RP-22, hand-off) ────────────────────────
+	// All group operations are flat-only (Decision 3: top-level groups only).
+	// RP-INV-1: these are the ONLY methods in the platform that may mutate
+	// Keycloak groups — no other service or package may call gocloak directly.
+
+	// CreateGroup creates a top-level group named name in realmName and
+	// returns the new group's Keycloak UUID. Returns ErrGroupAlreadyExists
+	// when a group with that name already exists in the realm (detected via
+	// Keycloak's own 409 — the atomic duplicate-rejection gate, hand-off §V1.4).
+	CreateGroup(ctx context.Context, realmName, name, displayName string) (groupID string, err error)
+
+	// GetGroupByName looks up a single top-level group by exact name match in
+	// realmName. Returns ErrGroupNotFound when no group matches, or
+	// ErrAmbiguousGroup when multiple nested groups share the name (should not
+	// happen under flat-only scope but detected defensively for RP-23).
+	GetGroupByName(ctx context.Context, realmName, name string) (*GroupRecord, error)
+
+	// DeleteGroup removes the group identified by groupID from realmName.
+	// Idempotent: deleting an absent group succeeds (treats Keycloak 404 as
+	// success, same contract as DeleteRealmIfExists).
+	DeleteGroup(ctx context.Context, realmName, groupID string) error
+
+	// IsUserInGroup reports whether keycloakUserID is currently a member of
+	// groupID in realmName. Used by RP-21 to detect ALREADY_MEMBER before
+	// calling AddGroupMember.
+	IsUserInGroup(ctx context.Context, realmName, groupID string, keycloakUserID uuid.UUID) (bool, error)
+
+	// AddGroupMember adds keycloakUserID to groupID in realmName (RP-21).
+	AddGroupMember(ctx context.Context, realmName, groupID string, keycloakUserID uuid.UUID) error
+
+	// RemoveGroupMember removes keycloakUserID from groupID in realmName
+	// (RP-22). Idempotent: removing an absent member succeeds.
+	RemoveGroupMember(ctx context.Context, realmName, groupID string, keycloakUserID uuid.UUID) error
+}
+
+// GroupRecord is the Keycloak-side shape of a group returned by
+// GetGroupByName. The ID is Keycloak's own UUID (stable, rename-safe).
+type GroupRecord struct {
+	ID   string // Keycloak group UUID
+	Name string
 }
 
 // CreateUserRequest is the Keycloak-facing shape for creating a trial or

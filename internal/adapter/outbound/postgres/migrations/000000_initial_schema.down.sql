@@ -25,6 +25,7 @@ ALTER TABLE outbox_events ALTER COLUMN payload TYPE jsonb USING payload::jsonb;
 
 REVOKE ALL ON public.processed_events FROM realm_provisioner_app;
 REVOKE ALL ON public.pending_audit_entries FROM realm_provisioner_app;
+REVOKE ALL ON public.keycloak_groups FROM realm_provisioner_app;
 REVOKE ALL ON public.provisioning_operations FROM realm_provisioner_app;
 REVOKE ALL ON public.realm_config_reconciliations FROM realm_provisioner_app;
 REVOKE ALL ON public.keycloak_idp_config_validations FROM realm_provisioner_app;
@@ -43,6 +44,9 @@ DROP FUNCTION IF EXISTS public.platform_audit_compat_fill();
 DROP TABLE IF EXISTS public.platform_audit_schema_migrations;
 DROP TABLE IF EXISTS public.provisioning_operations;
 DROP TABLE IF EXISTS public.realm_config_reconciliations;
+
+DROP TABLE IF EXISTS public.keycloak_groups;
+DROP TYPE  IF EXISTS group_state;
 
 DROP TABLE IF EXISTS public.keycloak_idp_config_validations;
 DROP TABLE IF EXISTS public.keycloak_idp_configs;

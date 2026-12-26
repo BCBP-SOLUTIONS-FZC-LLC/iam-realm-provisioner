@@ -14,7 +14,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/problem"
 )
 
-// InternalHandler implements Handlers (RP-1..RP-17) by delegating to the
+// InternalHandler implements Handlers (RP-1..RP-23) by delegating to the
 // core services. Each service dependency is filled in as its phase lands;
 // a nil service falls back to 501 not_implemented so the router can be
 // wired incrementally without breaking already-shipped endpoints.
@@ -24,6 +24,7 @@ type InternalHandler struct {
 	Mfa          *service.MfaService
 	Idp          *service.IdpService
 	RealmConfig  *service.RealmConfigService
+	Group        *service.GroupService // RP-18..RP-23 (hand-off)
 	fallback     StubHandlers
 }
 
@@ -39,6 +40,13 @@ func NewInternalHandler(
 		Provisioning: provisioning, Lifecycle: lifecycle, Mfa: mfa, Idp: idp, RealmConfig: realmConfig,
 		fallback: NewStubHandlers(),
 	}
+}
+
+// WithGroupService attaches the GroupService for RP-18..RP-23 and returns h
+// for chaining. When not set, all group endpoints fall back to 501.
+func (h *InternalHandler) WithGroupService(g *service.GroupService) *InternalHandler {
+	h.Group = g
+	return h
 }
 
 var _ Handlers = (*InternalHandler)(nil)

@@ -89,10 +89,16 @@ components:
   catalog:
     in: internal/adapter/outbound/catalog
 
+  # groupmapping is the outbound HTTP adapter for GM-REF-1 (RP-20 deletion
+  # protection, hand-off). HTTP-only — must NOT depend on the postgres component.
+  groupmapping:
+    in: internal/adapter/outbound/groupmapping
+
   adapters_outbound:
     in:
       - internal/adapter/outbound/catalog
       - internal/adapter/outbound/eventbus
+      - internal/adapter/outbound/groupmapping
       - internal/adapter/outbound/openbao
       - internal/adapter/outbound/orgmembership
       - internal/adapter/outbound/s3
@@ -167,6 +173,14 @@ deps:
   # (observability and httptransport are cross-cutting leaves, allowed for
   # all adapters.)
   catalog:
+    mayDependOn:
+      - domain
+      - port
+      - observability
+      - httptransport
+
+  # groupmapping is HTTP-only (GM-REF-1) — same constraint as catalog.
+  groupmapping:
     mayDependOn:
       - domain
       - port

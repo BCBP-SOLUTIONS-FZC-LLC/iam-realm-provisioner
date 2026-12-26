@@ -153,6 +153,26 @@ func (m *fakeKeycloakAdmin) DeleteServiceAccountClientIfExists(ctx context.Conte
 	return m.DeleteServiceAccountClientIfExistsFn(ctx, realmName, clientID)
 }
 
+// Group management stubs — not exercised by handler tests.
+func (m *fakeKeycloakAdmin) CreateGroup(_ context.Context, _, _, _ string) (string, error) {
+	panic("CreateGroup not implemented in mock")
+}
+func (m *fakeKeycloakAdmin) GetGroupByName(_ context.Context, _, _ string) (*port.GroupRecord, error) {
+	panic("GetGroupByName not implemented in mock")
+}
+func (m *fakeKeycloakAdmin) DeleteGroup(_ context.Context, _, _ string) error {
+	panic("DeleteGroup not implemented in mock")
+}
+func (m *fakeKeycloakAdmin) IsUserInGroup(_ context.Context, _, _ string, _ uuid.UUID) (bool, error) {
+	panic("IsUserInGroup not implemented in mock")
+}
+func (m *fakeKeycloakAdmin) AddGroupMember(_ context.Context, _, _ string, _ uuid.UUID) error {
+	panic("AddGroupMember not implemented in mock")
+}
+func (m *fakeKeycloakAdmin) RemoveGroupMember(_ context.Context, _, _ string, _ uuid.UUID) error {
+	panic("RemoveGroupMember not implemented in mock")
+}
+
 // ── fakeTenantRealmRepository — in-memory, keyed by tenant_id. ──────────────
 
 type fakeTenantRealmRepository struct {
